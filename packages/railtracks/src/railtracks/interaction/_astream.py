@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -63,8 +64,10 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
 
     The run is driven by a task the `Stream` owns, so it opens and closes its session
     whatever the reader does: a stream that is broken out of and never read again still
-    finishes and closes its run. Cancelling the task that reads the stream cancels the run,
-    as cancelling `await rt.call(...)` does.
+    finishes and closes its run. Cancelling the reader while it waits for the next chunk
+    cancels the run, as cancelling `await rt.call(...)` does; a cancellation landing
+    elsewhere in the `async for` body never reaches the stream, so the run finishes
+    normally.
 
     If the node raises, the exception propagates out of the `async for` loop (or the
     `await`), exactly like `rt.call`.
@@ -218,10 +221,12 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
         # tear down whatever on_start set up (e.g. a session); run at most once.
         if not self._closed:
             self._closed = True
-            if self._top_level_start is not None:
-                await end_top_level(self._top_level_start, self._error)
-            if self._on_close is not None:
-                self._on_close()
+            try:
+                if self._top_level_start is not None:
+                    await end_top_level(self._top_level_start, self._error)
+            finally:
+                if self._on_close is not None:
+                    self._on_close()
 
     # ------------------------------------------------------------------ iteration
 
@@ -238,9 +243,13 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
         try:
             kind, payload = await queue.get()
         except asyncio.CancelledError:
-            # the reader was cancelled (e.g. a client disconnected), so the run is too
+            # the reader was cancelled (e.g. a client disconnected), so the run is too;
+            # wait for the run to close before the cancellation reaches the caller
             assert self._driver is not None
             self._driver.cancel()
+            self._finished = True
+            with contextlib.suppress(BaseException):
+                await self._driver
             raise
 
         if kind == "chunk":
