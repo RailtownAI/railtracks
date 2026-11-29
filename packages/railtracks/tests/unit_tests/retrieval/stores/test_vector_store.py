@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import fields, replace
 from pathlib import Path
@@ -976,3 +977,31 @@ async def test_clear_of_unscoped_namespace_still_works():
     await store.clear(StoreScope())
 
     assert [e.id for e in await store.find({}, limit=10)] == [scoped.id]
+
+
+# ---------------------------------------------------------------------------
+# Cross-loop safety (snapshot_path)
+# ---------------------------------------------------------------------------
+
+
+def test_snapshot_path_backend_survives_multiple_event_loops(tmp_path):
+    """The same InMemoryBackend with snapshot_path must work across asyncio.run() calls.
+
+    Each asyncio.run() creates a fresh event loop. An asyncio.Lock bound to a
+    closed loop raises RuntimeError on the next run; the per-loop lock table
+    avoids this.
+    """
+    path = tmp_path / "vec.json"
+    backend = InMemoryBackend(snapshot_path=path)
+    store = VectorStore(backend)
+
+    entry = _make_entry()
+
+    async def two_upserts(s, e):
+        await asyncio.gather(s.write(e), s.write(_make_entry()))
+
+    asyncio.run(two_upserts(store, entry))
+    asyncio.run(two_upserts(store, entry))  # would raise RuntimeError before the fix
+
+    reloaded = VectorStore(InMemoryBackend(snapshot_path=path))
+    assert asyncio.run(reloaded.count()) >= 1

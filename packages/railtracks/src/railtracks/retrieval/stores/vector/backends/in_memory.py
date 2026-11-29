@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,11 @@ class InMemoryBackend:
     loaded from that file on construction and flushed back to it after every
     mutating operation (upsert, delete, delete_where), giving lightweight
     persistence without any external dependencies.
+
+    One ``asyncio.Lock`` is kept per running event loop so that the backend
+    works correctly when the same instance is used across multiple
+    ``asyncio.run()`` calls (e.g. repeated ``flow.invoke()`` calls, each of
+    which runs on its own loop).
     """
 
     def __init__(
@@ -29,7 +35,8 @@ class InMemoryBackend:
     ) -> None:
         self._vectors: dict[str, list[float]] = {}
         self._payloads: dict[str, dict] = {}
-        self._lock = asyncio.Lock()
+        self._locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+        self._locks_guard = threading.Lock()
         self._metric = metric
         self._snapshot_path = Path(snapshot_path) if snapshot_path is not None else None
 
@@ -38,8 +45,18 @@ class InMemoryBackend:
             self._vectors = data.get("vectors", {})
             self._payloads = data.get("payloads", {})
 
+    def _lock_for_running_loop(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        with self._locks_guard:
+            lock = self._locks.get(loop)
+            if lock is None:
+                for closed in [other for other in self._locks if other.is_closed()]:
+                    del self._locks[closed]
+                lock = self._locks[loop] = asyncio.Lock()
+            return lock
+
     async def upsert(self, id: str, vector: list[float], payload: dict) -> None:
-        async with self._lock:
+        async with self._lock_for_running_loop():
             self._vectors[id] = vector
             self._payloads[id] = payload
             await self._flush()
@@ -47,7 +64,7 @@ class InMemoryBackend:
     async def search(
         self, vector: list[float], top_k: int, filters: dict
     ) -> list[tuple[str, float, dict]]:
-        async with self._lock:
+        async with self._lock_for_running_loop():
             candidates = [
                 id
                 for id, payload in self._payloads.items()
@@ -103,13 +120,13 @@ class InMemoryBackend:
             ]
 
     async def delete(self, id: str) -> None:
-        async with self._lock:
+        async with self._lock_for_running_loop():
             self._vectors.pop(id, None)
             self._payloads.pop(id, None)
             await self._flush()
 
     async def delete_where(self, filters: dict) -> None:
-        async with self._lock:
+        async with self._lock_for_running_loop():
             to_remove = [
                 id
                 for id, payload in self._payloads.items()
@@ -121,7 +138,7 @@ class InMemoryBackend:
             await self._flush()
 
     async def list_where(self, filters: dict, limit: int) -> list[tuple[str, dict]]:
-        async with self._lock:
+        async with self._lock_for_running_loop():
             matches: list[tuple[str, dict]] = []
             for id, payload in self._payloads.items():
                 if _matches_filters(payload, filters):
@@ -131,7 +148,7 @@ class InMemoryBackend:
             return matches
 
     async def count(self, filters: dict) -> int:
-        async with self._lock:
+        async with self._lock_for_running_loop():
             if not filters:
                 return len(self._payloads)
             return sum(
