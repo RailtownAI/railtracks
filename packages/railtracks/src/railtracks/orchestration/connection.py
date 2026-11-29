@@ -69,7 +69,7 @@ class FlowConnection(Generic[_P, _TOutput]):
         self._in_flight = True
         try:
             with Session(
-                context=dict(flow._context),
+                context=flow._context,
                 flow_name=flow.name,
                 flow_id=flow.equality_hash(),
                 name=None,

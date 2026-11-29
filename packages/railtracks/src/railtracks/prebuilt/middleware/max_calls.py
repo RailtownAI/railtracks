@@ -8,14 +8,17 @@ from typing import Any
 
 from typing_extensions import Never
 
-from railtracks.context import operations as context
-from railtracks.context.central import is_context_present
+from railtracks.context.central import is_context_present, safe_get_runner_context
 from railtracks.middleware.core import Middleware
 
 
 @dataclass(eq=False)  # hashable by identity, for the WeakSet
 class _CallCount:
     calls: int = 0
+
+    def encode(self) -> dict[str, int]:
+        """The count as context snapshots record it."""
+        return {"calls": self.calls}
 
 
 class MaxCalls(Middleware[Any, Any, Never]):
@@ -81,16 +84,26 @@ class MaxCalls(Middleware[Any, Any, Never]):
         """The maximum number of calls allowed before raising."""
         return self._max_calls
 
-    def _run_count(self) -> _CallCount:
-        """The active session's count, created on first use."""
+    def _run_count(self) -> _CallCount | None:
+        """The active session's count, or ``None`` if it hasn't made a call yet."""
+        # the store directly, so counting records no context get/put events
+        store = safe_get_runner_context().external_context
         try:
-            return context.get(self._context_key)
+            return store.get(self._context_key)
+        except KeyError:
+            return None
+
+    def _start_run_count(self) -> _CallCount:
+        """The active session's count, created on its first call."""
+        store = safe_get_runner_context().external_context
+        try:
+            return store.get(self._context_key)
         except KeyError:
             count = _CallCount()
-            context.put(self._context_key, count)
+            store.put(self._context_key, count)
             return count
 
-    def _count(self) -> _CallCount:
+    def _count(self) -> _CallCount | None:
         """The active session's count, or outside a run, the most recent run's."""
         if is_context_present():
             return self._run_count()
@@ -99,11 +112,14 @@ class MaxCalls(Middleware[Any, Any, Never]):
     @property
     def call_count(self) -> int:
         """Calls in the active session, or outside a run, in the most recent one."""
-        return self._count().calls
+        count = self._count()
+        return 0 if count is None else count.calls
 
     def reset(self) -> None:
         """Reset the counter that :attr:`call_count` reads."""
-        self._count().calls = 0
+        count = self._count()
+        if count is not None:
+            count.calls = 0
 
     def reset_all(self) -> None:
         """Reset every counter: each session still running, and calls made outside a run."""
@@ -114,7 +130,7 @@ class MaxCalls(Middleware[Any, Any, Never]):
 
     async def _middleware_fn(self, call, *args, **kwargs):
         # a call outside any run must not spend a finished run's budget
-        count = self._run_count() if is_context_present() else self._unscoped
+        count = self._start_run_count() if is_context_present() else self._unscoped
         with self._counts_lock:
             self._counts.add(count)
         self._last = count

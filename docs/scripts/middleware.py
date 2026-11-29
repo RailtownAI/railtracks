@@ -179,7 +179,7 @@ class Timeout(Middleware):
 @rt.wrap_node
 async def count_calls(call, *args, **kwargs):
     """Count the calls a node makes in each run; every run starts from zero."""
-    rt.context.put("calls", rt.context.get("calls", 0) + 1)
+    rt.context.put("count_calls", rt.context.get("count_calls", 0) + 1)
     return await call(*args, **kwargs)
 
 

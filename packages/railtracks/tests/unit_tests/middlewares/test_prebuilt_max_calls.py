@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 import weakref
 
 import pytest
@@ -12,6 +13,7 @@ from railtracks.exceptions import LLMError
 from railtracks.middleware import Middleware
 from railtracks.prebuilt.middleware.lock import Lock
 from railtracks.prebuilt.middleware.max_calls import MaxCalls, MaxCallsExceededError
+from railtracks.utils.json.encoder import RTJSONEncoder
 
 
 def test_max_calls_is_a_plain_middleware():
@@ -511,3 +513,46 @@ def test_bare_top_level_calls_each_open_their_own_session():
         return out
 
     assert asyncio.run(call_four_times()) == ["0", "1", "2", "3"]
+
+
+def test_reading_the_count_adds_nothing_to_the_context():
+    budget = MaxCalls(2)
+
+    @rt.function_node
+    async def read() -> tuple[int, list[str]]:
+        return budget.call_count, list(rt.context.keys())
+
+    assert rt.Flow("read-only-keys", entry_point=read).invoke() == (0, [])
+
+
+def test_the_count_is_recorded_as_plain_data():
+    budget = MaxCalls(5)
+
+    @rt.function_node(middleware=[budget])
+    def tool() -> str:
+        return "ok"
+
+    @rt.function_node
+    async def driver() -> list[object]:
+        await rt.call(tool)
+        await rt.call(tool)
+        return [
+            json.loads(json.dumps(rt.context.get(key), cls=RTJSONEncoder))
+            for key in rt.context.keys()
+        ]
+
+    assert rt.Flow("plain-data", entry_point=driver).invoke() == [{"calls": 2}]
+
+
+def test_sessions_seeded_from_one_dict_keep_separate_budgets():
+    budget = MaxCalls(1)
+
+    @rt.function_node(middleware=[budget])
+    def tool() -> str:
+        return "ok"
+
+    @rt.session(context={})
+    async def run_once() -> str:
+        return await rt.call(tool)
+
+    assert [asyncio.run(run_once())[0] for _ in range(2)] == ["ok", "ok"]

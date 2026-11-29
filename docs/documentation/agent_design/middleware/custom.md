@@ -52,7 +52,7 @@ This counter keeps its count in `rt.context`, so each run starts from zero and c
 --8<-- "docs/scripts/middleware.py:per_run_state"
 ```
 
-A fixed key like `"calls"` is fine for a middleware you attach once. If you create several instances and each needs its own count, give each instance its own key, for example one made in `__init__` from a `uuid` or passed to the constructor. When your own code is the caller, passing the value as an argument is often simpler still.
+A fixed key is fine for a middleware defined once; name it after the middleware, as `"count_calls"` is here, so it doesn't clash with your other context keys. If you create several instances and each needs its own count, give each instance its own key: a class-based middleware can make one in `__init__` from a `uuid` or take it as a constructor argument, and a decorator one can be built by a factory function that does the same. When your own code is the caller, passing the value as an argument is often simpler still.
 
 The prebuilt middleware follow the same split and are good references: [`MaxCalls`](prebuilt/list/max_calls.md) keeps its budget in `rt.context` under a key made per instance, [`ConversationMemory`](prebuilt/list/conversation_memory.md) stores its history in `rt.context`, and [`Lock`](prebuilt/list/lock.md) serializes the calls that share it.
 
