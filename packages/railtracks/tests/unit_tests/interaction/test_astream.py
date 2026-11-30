@@ -142,12 +142,11 @@ async def test_a_cancelled_reader_sees_the_run_closed_first(writer, slow_llm):
             completed_on_cancel.append(len(_completed(writer.events)))
             raise
 
-    with rt.Session():
-        task = asyncio.create_task(reader())
-        await asyncio.wait_for(first_chunk.wait(), timeout=2)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+    task = asyncio.create_task(reader())
+    await asyncio.wait_for(first_chunk.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
     assert completed_on_cancel == [1]
 
