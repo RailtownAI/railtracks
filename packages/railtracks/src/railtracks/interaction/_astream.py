@@ -65,9 +65,10 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
     The run is driven by a task the `Stream` owns, so it opens and closes its session
     whatever the reader does: a stream that is broken out of and never read again still
     finishes and closes its run. Cancelling the reader while it waits for the next chunk
-    cancels the run, as cancelling `await rt.call(...)` does; a cancellation landing
-    elsewhere in the `async for` body never reaches the stream, so the run finishes
-    normally.
+    ends the run the way cancelling `await rt.call(...)` does: the run is recorded as
+    failed and its session closed, but work already in flight, such as a model call,
+    still finishes in the background. A cancellation landing elsewhere in the
+    `async for` body never reaches the stream, so the run finishes normally.
 
     If the node raises, the exception propagates out of the `async for` loop (or the
     `await`), exactly like `rt.call`.
@@ -164,6 +165,8 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
         finally:
             try:
                 await self._cleanup()
+            except Exception:
+                logger.exception("Failed to close the stream's run cleanly.")
             finally:
                 self._queue.put_nowait(("done", None))
 
