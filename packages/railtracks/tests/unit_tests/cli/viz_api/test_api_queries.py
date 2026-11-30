@@ -1387,6 +1387,109 @@ def test_node_detail_lists_decisions_on_the_decision_node_only(
     assert agent["decisions"] == []
 
 
+_PLAIN_TOOL_NODE = "plain-tool-node"
+
+
+def _agent_calling_a_decision_node_events(session_id: str) -> list[dict[str, object]]:
+    """An agent that calls the decision node as a tool, which made one failed and
+    one answered request, plus a plain tool at the root."""
+    events: list[dict[str, object]] = [
+        _event(
+            "started",
+            "session.started",
+            session_id,
+            {"session_id": session_id, "flow_name": "support"},
+        ),
+        *(
+            _event(
+                f"creation-{node_id}",
+                "node.creation",
+                session_id,
+                {"node_id": node_id, "name": name, "node_type": node_type},
+            )
+            for node_id, name, node_type in (
+                (_AGENT_NODE, "Support Agent", "Agent"),
+                (_DECISION_NODE, "Triage Ticket", "Tool"),
+                (_PLAIN_TOOL_NODE, "Lookup", "Tool"),
+            )
+        ),
+        _event(
+            "invocation-decision",
+            "node.invocation",
+            session_id,
+            {
+                "parent_type": "node",
+                "parent_node_id": _DECISION_NODE,
+                "spatial_parent_type": "node",
+                "spatial_parent_node_id": _AGENT_NODE,
+            },
+        ),
+    ]
+    events += _decision_call_events(
+        session_id, "failed", "failure", "2026-01-01T00:00:01+00:00"
+    )
+    events += _decision_call_events(
+        session_id, "answered", "response", "2026-01-01T00:00:02+00:00"
+    )
+    return events
+
+
+def _flatten(tree: list[dict[str, object]]) -> list[dict[str, object]]:
+    nodes = []
+    for node in tree:
+        nodes.append(node)
+        nodes += _flatten(node["children"])  # type: ignore[arg-type]
+    return nodes
+
+
+def test_session_tree_flags_only_the_decision_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_events(
+        tmp_path,
+        _DECISION_SESSION,
+        *_agent_calling_a_decision_node_events(_DECISION_SESSION),
+    )
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+
+    tree = client.get(f"/api/v2/sessions/{_DECISION_SESSION}").json()["tree"]
+    nodes = _flatten(tree)
+
+    assert sorted(n["node_id"] for n in nodes) == sorted(
+        [_AGENT_NODE, _DECISION_NODE, _PLAIN_TOOL_NODE]
+    )
+    flags = {n["node_id"]: n["is_decision"] for n in nodes}
+    assert flags == {
+        _AGENT_NODE: False,
+        _DECISION_NODE: True,
+        _PLAIN_TOOL_NODE: False,
+    }
+    [agent] = [n for n in tree if n["node_id"] == _AGENT_NODE]
+    assert [c["node_id"] for c in agent["children"]] == [_DECISION_NODE]
+
+
+def test_node_detail_flags_only_the_decision_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_events(
+        tmp_path,
+        _DECISION_SESSION,
+        *_agent_calling_a_decision_node_events(_DECISION_SESSION),
+    )
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+
+    def is_decision(node_id: str) -> bool:
+        return client.get(
+            f"/api/v2/sessions/{_DECISION_SESSION}/nodes/{node_id}"
+        ).json()["is_decision"]
+
+    assert is_decision(_DECISION_NODE) is True
+    assert is_decision(_PLAIN_TOOL_NODE) is False
+    assert is_decision(_AGENT_NODE) is False
+
+
 _BLOCKED_SESSION = "33333333-4444-5555-6666-777777777777"
 
 
