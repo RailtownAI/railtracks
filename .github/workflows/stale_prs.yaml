@@ -38,14 +38,19 @@ jobs:
           days-before-pr-stale: 7
           days-before-pr-close: 2
 
+          # Only PRs the ball has been handed back to the author on, maintained by
+          # the Track PRs Waiting On Author workflow. A PR awaiting review is never
+          # in scope, so review latency on our side cannot age a contributor out.
+          any-of-pr-labels: "status:waiting-on-author"
+
           stale-pr-label: "status:stale"
           exempt-pr-labels: "keep-open,status:blocked"
           exempt-draft-pr: true
 
           stale-pr-message: |
-            This PR has had no activity for 7 days, so it is being marked stale.
+            Changes were requested on this PR and there has been no update for 7 days, so it is being marked stale.
 
-            If you are still working on it, push a commit or leave a comment and the label clears itself. Otherwise this PR will be closed in 2 days so the linked issue is free for someone else to pick up.
+            If you are still working on it, push a commit or leave a comment and both labels clear themselves. Otherwise this PR will be closed in 2 days so the linked issue is free for someone else to pick up.
 
             Maintainers: add the `keep-open` label to exempt this PR.
           close-pr-message: |

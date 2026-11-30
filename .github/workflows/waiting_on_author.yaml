@@ -1,0 +1,69 @@
+name: Track PRs Waiting On Author
+
+# Maintains the status:waiting-on-author label that Stale PR Triage filters on, so the
+# stale clock only runs while the ball is with the contributor.
+#
+# A maintainer requesting changes hands the ball over; a commit or a comment from the
+# author hands it back. GitHub keeps a CHANGES_REQUESTED review active after the author
+# pushes, so the label rather than the review decision is the signal.
+on:
+  pull_request_review:
+    types: [submitted]
+  pull_request_target:
+    types: [synchronize]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  label:
+    name: Move the label with the ball
+    # Maintainer requests changes -> add. Author pushes or comments -> remove.
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'pull_request_review' &&
+        github.event.review.state == 'changes_requested' &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request.url &&
+        github.event.comment.user.login == github.event.issue.user.login)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+
+    steps:
+      - uses: actions/github-script@v9
+        env:
+          WAITING_LABEL: "status:waiting-on-author"
+        with:
+          script: |
+            const label = process.env.WAITING_LABEL;
+            const target = context.payload.pull_request ?? context.payload.issue;
+            const ref = {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: target.number,
+            };
+
+            if (context.eventName === "pull_request_review") {
+              await github.rest.issues.addLabels({ ...ref, labels: [label] });
+              core.info(`Added ${label} to #${target.number}.`);
+              return;
+            }
+
+            // The event payload already carries the labels, so an absent one costs no API call.
+            if (!(target.labels ?? []).some((l) => l.name === label)) {
+              core.info(`#${target.number} does not carry ${label}.`);
+              return;
+            }
+
+            try {
+              await github.rest.issues.removeLabel({ ...ref, name: label });
+              core.info(`Removed ${label} from #${target.number}.`);
+            } catch (err) {
+              if (err.status !== 404) throw err;
+              core.info(`${label} was already gone from #${target.number}.`);
+            }
