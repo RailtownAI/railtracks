@@ -208,6 +208,28 @@ def get_decision_details(
     }
 
 
+def list_decision_node_ids(con: DuckDBPyConnection, session_id: str) -> set[str]:
+    """Ids of the nodes in a session that made at least one decision request.
+
+    Attributed like ``list_decision_calls``, so a flagged node always has a
+    Decisions section and vice versa.
+    """
+    sql = """
+    SELECT DISTINCT spatial_parent_node_id AS node_id
+    FROM decision
+    WHERE event_type = 'decision.invocation'
+      AND scope_id = ?
+      AND spatial_parent_node_id IS NOT NULL
+    """
+    rows = _rows(
+        con,
+        sql,
+        (session_id,),
+        label=f"list_decision_node_ids({session_id[:8]})",
+    )
+    return {row["node_id"] for row in rows}
+
+
 def list_decision_calls(
     con: DuckDBPyConnection, session_id: str, node_id: str
 ) -> list[dict[str, Any]]:

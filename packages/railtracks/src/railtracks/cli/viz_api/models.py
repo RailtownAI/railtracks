@@ -365,6 +365,8 @@ class TreeNode(BaseModel):
     node_type: str
     latency_seconds: float = 0.0
     failed: bool = False
+    #: A Tool node that made decision requests; ``node_type`` stays "Tool".
+    is_decision: bool = False
     guardrails: list[Guardrail] = Field(default_factory=list)
     children: list[TreeNode] = Field(default_factory=list)
 
@@ -427,6 +429,8 @@ class NodeDetail(BaseModel):
     latency_seconds: float | None = None
     #: Tool nodes: each decision request the node made, in order.
     decisions: list[DecisionCall] = Field(default_factory=list)
+    #: True when ``decisions`` is non-empty; ``node_type`` stays "Tool".
+    is_decision: bool = False
 
 
 class GraphNode(BaseModel):

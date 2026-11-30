@@ -162,8 +162,9 @@ async def get_session(
         raise HTTPException(status_code=404, detail="session not found")
     node_rows = queries.list_session_node_rows(q.con, session_id)
     guardrails_by_node = queries.list_guardrails_by_node(q.con, session_id)
+    decision_node_ids = queries.list_decision_node_ids(q.con, session_id)
 
-    tree = _build_tree(node_rows, guardrails_by_node)
+    tree = _build_tree(node_rows, guardrails_by_node, decision_node_ids)
     default = NodeRef(node_id=tree[0].node_id) if tree else None
 
     return SessionDetail(
@@ -242,6 +243,7 @@ async def get_node_detail(
         guardrails=[Guardrail(**g) for g in guardrails],
         latency_seconds=latency,
         decisions=[DecisionCall(**d) for d in decisions],
+        is_decision=bool(decisions),
     )
 
 
