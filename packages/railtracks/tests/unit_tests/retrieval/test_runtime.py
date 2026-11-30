@@ -8,8 +8,11 @@ inject failures.
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import logging
 from collections.abc import AsyncGenerator
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -20,8 +23,11 @@ from railtracks.retrieval import (
     DocumentSkipped,
     EmbeddingFailure,
     EmbeddingModelMismatchError,
+    IngestCompleted,
+    IngestionStats,
     RetrievalRuntime,
 )
+from railtracks.retrieval.chunking import IdentityChunker
 from railtracks.retrieval.chunking.base import Chunker
 from railtracks.retrieval.embedding.base import Embedding
 from railtracks.retrieval.embedding.models import TextEmbeddings
@@ -37,6 +43,8 @@ from railtracks.retrieval.runtime import _content_hash
 from railtracks.retrieval.stores import ALL_SCOPES, AllScopes, StoreScope, VectorStore
 from railtracks.retrieval.stores.models import StoreEntry, exact_scope_filter
 from railtracks.retrieval.stores.vector.backends.in_memory import InMemoryBackend
+
+from .conftest import make_pdf_reader
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -764,7 +772,7 @@ async def test_partial_document_is_reingested_not_skipped():
     assert entries[0].chunk_metadata["doc_chunk_count"] == 3
 
     # Simulate an interrupted ingest: drop one chunk so the store is partial.
-    await store.delete(entries[0].id)
+    await store.delete(str(entries[0].id))
     assert await store.count({"source_path": "path/to/doc"}) == 2
 
     # Re-ingest the *same* content. Old find()-only logic would skip (an entry
@@ -918,9 +926,9 @@ async def test_reingest_never_issues_large_limit_find():
     find_limits: list[int] = []
     original_find = store.find
 
-    async def spying_find(filters, limit=1):
+    async def spying_find(filters=None, limit=1, **kwargs):
         find_limits.append(limit)
-        return await original_find(filters, limit=limit)
+        return await original_find(filters, limit=limit, **kwargs)
 
     store.find = spying_find  # type: ignore[method-assign]
 
@@ -932,6 +940,45 @@ async def test_reingest_never_issues_large_limit_find():
     assert embedder2.calls == []
     assert find_limits, "duplicate check should have consulted the store"
     assert max(find_limits) == 1
+
+
+async def test_duplicate_check_passes_staleness_keys_as_metadata_filters():
+    """source_path/content_hash are chunk metadata, so the duplicate check
+    sends them as metadata_filters; only the scope stays in filters."""
+    store = _store()
+    scope = StoreScope(labels={"tenant": "alice"})
+    seed_runtime, _, _ = _runtime(store=store)
+    doc = Document(source="path/to/doc", content="alpha beta")
+    await seed_runtime.ingest_all(_ListLoader([doc]), scope=scope)
+
+    calls: list[tuple[str, dict | None, dict | None]] = []
+    original_find, original_count = store.find, store.count
+
+    async def spying_find(filters=None, limit=1, *, metadata_filters=None):
+        calls.append(("find", filters, metadata_filters))
+        return await original_find(
+            filters, limit=limit, metadata_filters=metadata_filters
+        )
+
+    async def spying_count(filters=None, *, metadata_filters=None):
+        calls.append(("count", filters, metadata_filters))
+        return await original_count(filters, metadata_filters=metadata_filters)
+
+    store.find = spying_find  # type: ignore[method-assign]
+    store.count = spying_count  # type: ignore[method-assign]
+
+    runtime2, _, embedder2 = _runtime(store=store)
+    same = Document(source="path/to/doc", content="alpha beta")
+    stats = await runtime2.ingest_all(_ListLoader([same]), scope=scope)
+
+    assert stats.documents_skipped == 1
+    assert embedder2.calls == []
+    expected_metadata = {"source_path": same.source, "content_hash": same.content_hash}
+    dedup_calls = [c for c in calls if c[2] is not None]
+    assert [c[0] for c in dedup_calls] == ["find", "count"]
+    for _, filters, metadata_filters in dedup_calls:
+        assert filters == exact_scope_filter(scope)
+        assert metadata_filters == expected_metadata
 
 
 # ---------------------------------------------------------------------------
@@ -962,6 +1009,187 @@ async def test_on_retrieve_hook_is_called():
     await runtime.ingest_all(_ListLoader([Document(content="alpha beta")]))
     result = await runtime.retrieve("alpha")
     assert seen == [("alpha", result)]
+
+
+async def test_async_on_ingest_hook_is_awaited():
+    seen: list = []
+
+    async def _record(event) -> None:
+        await asyncio.sleep(0)
+        seen.append(event)
+
+    runtime = RetrievalRuntime(
+        chunker=_OneChunkPerWordChunker(),
+        embedder=_FakeEmbedder(),
+        store=_store(),
+        on_ingest=_record,
+    )
+    events = [e async for e in runtime.ingest(_ListLoader([Document(content="a b")]))]
+    assert seen == events
+
+
+async def test_async_on_retrieve_hook_is_awaited():
+    seen: list = []
+
+    async def _record(query, result) -> None:
+        await asyncio.sleep(0)
+        seen.append((query, result))
+
+    runtime = RetrievalRuntime(
+        chunker=_OneChunkPerWordChunker(),
+        embedder=_FakeEmbedder(),
+        store=_store(),
+        on_retrieve=_record,
+    )
+    await runtime.ingest_all(_ListLoader([Document(content="alpha beta")]))
+    result = await runtime.retrieve("alpha")
+    assert seen == [("alpha", result)]
+
+
+async def test_hook_returning_a_task_is_not_awaited():
+    release = asyncio.Event()
+    tasks: list[asyncio.Task] = []
+
+    def _schedule(event) -> asyncio.Task:
+        task = asyncio.create_task(release.wait())
+        tasks.append(task)
+        return task
+
+    runtime = RetrievalRuntime(
+        chunker=_OneChunkPerWordChunker(),
+        embedder=_FakeEmbedder(),
+        store=_store(),
+        on_ingest=_schedule,
+    )
+    try:
+        await asyncio.wait_for(
+            runtime.ingest_all(_ListLoader([Document(content="a b")])), timeout=5
+        )
+        assert tasks and not any(task.done() for task in tasks)
+    finally:
+        release.set()
+        await asyncio.gather(*tasks)
+
+
+# ---------------------------------------------------------------------------
+# IngestCompleted
+# ---------------------------------------------------------------------------
+
+
+async def test_ingest_yields_ingest_completed_last_with_stats():
+    runtime, _, _ = _runtime(embedder=_FakeEmbedder(fail_on_texts={"bad"}))
+    docs = [
+        Document(content="alpha beta gamma"),
+        Document(content="bad"),
+        LoadFailure(source="broken.txt", error=OSError("unreadable")),
+    ]
+
+    events = [e async for e in runtime.ingest(_ListLoader(docs))]
+
+    assert isinstance(events[-1], IngestCompleted)
+    assert not any(isinstance(e, IngestCompleted) for e in events[:-1])
+    stats = events[-1].stats
+    assert isinstance(stats, IngestionStats)
+    assert stats.documents_loaded == 2
+    assert stats.documents_failed == 2
+    assert stats.chunks_created == 4
+    assert stats.chunks_embedded == 3
+    assert stats.batches_failed == 1
+
+
+async def test_ingest_completed_is_passed_to_on_ingest():
+    seen: list = []
+    runtime = RetrievalRuntime(
+        chunker=_OneChunkPerWordChunker(),
+        embedder=_FakeEmbedder(),
+        store=_store(),
+        on_ingest=seen.append,
+    )
+    stats = await runtime.ingest_all(_ListLoader([Document(content="alpha beta")]))
+    assert isinstance(seen[-1], IngestCompleted)
+    assert seen[-1].stats is stats
+
+
+async def test_ingest_completed_on_empty_loader():
+    runtime, _, _ = _runtime()
+    events = [e async for e in runtime.ingest(_ListLoader([]))]
+    assert len(events) == 1
+    assert isinstance(events[0], IngestCompleted)
+    assert events[0].stats == IngestionStats()
+
+
+def test_ingest_completed_is_frozen():
+    event = IngestCompleted(stats=IngestionStats())
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        event.stats = IngestionStats()  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle
+# ---------------------------------------------------------------------------
+
+
+class _ClosingStore(VectorStore):
+    def __init__(self) -> None:
+        super().__init__(InMemoryBackend())
+        self.close_calls = 0
+
+    async def aclose(self) -> None:
+        self.close_calls += 1
+
+
+async def test_runtime_aclose_delegates_to_store():
+    store = _ClosingStore()
+    runtime, _, _ = _runtime(store=store)
+    await runtime.aclose()
+    assert store.close_calls == 1
+
+
+async def test_runtime_async_with_closes_store():
+    store = _ClosingStore()
+    runtime, _, _ = _runtime(store=store)
+    async with runtime as entered:
+        assert entered is runtime
+        assert store.close_calls == 0
+    assert store.close_calls == 1
+
+
+async def test_runtime_aclose_tolerates_store_without_aclose():
+    class _BareStore:
+        pass
+
+    runtime = RetrievalRuntime(
+        chunker=_OneChunkPerWordChunker(),
+        embedder=_FakeEmbedder(),
+        store=_BareStore(),  # type: ignore[arg-type]
+    )
+    await runtime.aclose()
+
+
+class _FailingCloseStore(VectorStore):
+    def __init__(self) -> None:
+        super().__init__(InMemoryBackend())
+
+    async def aclose(self) -> None:
+        raise ConnectionError("close failed")
+
+
+async def test_runtime_async_with_keeps_body_error_when_close_also_fails(
+    caplog: pytest.LogCaptureFixture,
+):
+    runtime, _, _ = _runtime(store=_FailingCloseStore())
+    with caplog.at_level(logging.WARNING, logger="RT.retrieval.runtime"):
+        with pytest.raises(RuntimeError, match="inside"):
+            async with runtime:
+                raise RuntimeError("inside")
+    assert any("aclose" in r.getMessage() for r in caplog.records)
+
+
+async def test_runtime_async_with_raises_close_error_on_clean_exit():
+    runtime, _, _ = _runtime(store=_FailingCloseStore())
+    with pytest.raises(ConnectionError, match="close failed"):
+        async with runtime:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -1376,3 +1604,90 @@ async def test_sanitizing_loader_passes_load_failures_through():
     assert items[0] is failure
     assert isinstance(items[1], Document)
     assert items[1].content == "HELLO"
+
+
+# ---------------------------------------------------------------------------
+# #1648 — shared Document.source / Document.id must not drop sibling pages
+# ---------------------------------------------------------------------------
+
+
+async def test_ingest_pypdf_loader_through_runtime_keeps_all_pages(tmp_path):
+    """#1648 acceptance: real PyPDFLoader → RetrievalRuntime keeps every page.
+
+    Documents are produced by ``PyPDFLoader`` (PdfReader patched the same way
+    as ``test_pdf_loader.py``), not hand-built with ``#page=`` already set.
+    """
+    from railtracks.retrieval.loaders.pdf_loader import PyPDFLoader
+
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    reader = make_pdf_reader(["page 1 text", "page 2 text", "page 3 text"])
+    store = _store()
+    runtime = RetrievalRuntime(IdentityChunker(), _FakeEmbedder(), store)
+
+    with patch(
+        "railtracks.retrieval.loaders.pdf_loader.PdfReader", return_value=reader
+    ):
+        stats = await runtime.ingest_all(
+            PyPDFLoader(str(pdf), breakdown_strategy="page")
+        )
+    assert stats.chunks_embedded == 3
+    assert await store.count() == 3
+
+    with patch(
+        "railtracks.retrieval.loaders.pdf_loader.PdfReader", return_value=reader
+    ):
+        stats2 = await runtime.ingest_all(
+            PyPDFLoader(str(pdf), breakdown_strategy="page")
+        )
+    assert stats2.documents_skipped == 3
+    assert await store.count() == 3
+
+
+async def test_ingest_keeps_pages_with_identical_text(tmp_path):
+    """Pages 1 and 3 can share text; skip matching is by source, not content."""
+    from railtracks.retrieval.loaders.pdf_loader import PyPDFLoader
+
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    # Identical text on pages 1 and 3 must still produce three store entries.
+    reader = make_pdf_reader(["same text", "middle page", "same text"])
+    store = _store()
+    runtime = RetrievalRuntime(IdentityChunker(), _FakeEmbedder(), store)
+
+    with patch(
+        "railtracks.retrieval.loaders.pdf_loader.PdfReader", return_value=reader
+    ):
+        stats = await runtime.ingest_all(
+            PyPDFLoader(str(pdf), breakdown_strategy="page")
+        )
+    assert stats.chunks_embedded == 3
+    assert await store.count() == 3
+
+    with patch(
+        "railtracks.retrieval.loaders.pdf_loader.PdfReader", return_value=reader
+    ):
+        stats2 = await runtime.ingest_all(
+            PyPDFLoader(str(pdf), breakdown_strategy="page")
+        )
+    assert stats2.documents_skipped == 3
+    assert await store.count() == 3
+
+
+async def test_ingest_shared_source_still_overwrites_and_warns_once(caplog):
+    """Same source → same Document.id → delete-before-write keeps only the last page.
+
+    Duplicate-id warnings fire once per duplicated id, not once per document.
+    """
+    store = _store()
+    runtime = RetrievalRuntime(IdentityChunker(), _FakeEmbedder(), store)
+    pages = [
+        Document(content=f"page {n} text", source="report.pdf", metadata={"page": n})
+        for n in (1, 2, 3)
+    ]
+    with caplog.at_level(logging.WARNING):
+        stats = await runtime.ingest_all(_ListLoader(pages))
+    assert stats.chunks_embedded == 3
+    assert await store.count() == 1
+    dup_warnings = [r for r in caplog.records if "duplicate Document.id" in r.message]
+    assert len(dup_warnings) == 1

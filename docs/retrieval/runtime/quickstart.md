@@ -55,6 +55,13 @@ flowchart LR
 Three options decide the shape of a runtime: **chunker**, **embedder**,
 **store**. 
 **Loader** is a parameter passed to `.ingest(...)` or `.ingest_all(...)` allowing reading of file systems with different file types.
+
+`RetrievalRuntime` is also an async context manager. Leaving `async with` (or calling `await runtime.aclose()`) closes its store, which releases backend resources such as a Postgres connection pool. The runtime takes ownership of the store you pass it, so if several runtimes share one store, don't use `async with` on them; close the store yourself once every runtime is done. See [Store backends](../components/stores/backends.md#closing).
+
+```python
+--8<-- "docs/scripts/retrieval/store.py:runtime_close"
+```
+
 ---
 
 ## Where to go next
@@ -93,4 +100,4 @@ covers the trade-offs.
 | **Load** | `TextLoader`, `CSVLoader`, `PyPDFLoader`, `PyPDFOCRLoader`, `HuggingFaceDatasetLoader`, `JSONLoader`, `LangChainLoaderAdapter` | [Ingestion overview](../components/ingestion/base.md) |
 | **Chunk** | `RecursiveCharacterChunker`, `MarkdownHeaderChunker`, `SentenceChunker`, `FixedTokenChunker` | [Chunking methods](../components/chunking/methods.md) |
 | **Embed** | `OpenAIEmbedding`, `AzureEmbedding`, `OllamaEmbedding`, `LiteLLMEmbedding` | [Embeddings methods](../components/embeddings/methods.md) |
-| **Store** | `VectorStore` with `InMemoryVectorBackend`, `ChromaBackend`, or `PgvectorBackend` | [Store backends](../components/stores/backends.md) |
+| **Store** | `VectorStore` with `InMemoryVectorBackend`, `TurbovecBackend`, `ChromaBackend`, or `PgvectorBackend` | [Store backends](../components/stores/backends.md) |

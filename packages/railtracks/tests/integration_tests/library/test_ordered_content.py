@@ -6,12 +6,20 @@ import pytest
 import railtracks as rt
 from railtracks.built_nodes.llm.response import StringResponse
 from railtracks.guardrails import GuardrailBlockedError
-from railtracks.llm import AssistantMessage, Attachment, UserMessage
+from railtracks.llm import AssistantMessage, Attachment, ToolCall, UserMessage
 from railtracks.llm.history import MessageHistory
+from railtracks.llm.message import Role
 from railtracks.llm.models.testing.echo import EchoLLM
 from railtracks.llm.response import Response
-from railtracks.prebuilt.guardrails import BlockTextInputGuard, PIIRedactInputGuard
-from railtracks.prebuilt.middleware import ConversationMemory
+from railtracks.prebuilt.guardrails import (
+    BlockTextInputGuard,
+    BlockTextOutputGuard,
+    InputLengthGuard,
+    OutputLengthGuard,
+    PIIRedactInputGuard,
+    PIIRedactOutputGuard,
+)
+from railtracks.prebuilt.middleware import ConversationMemory, ToolOutputSummarizer
 
 _PNG = b"\x89PNG\r\n\x1a\n" + bytes(32)
 
@@ -143,3 +151,49 @@ async def test_conversation_memory_keeps_a_parts_input(image):
     second = llm.seen[-1]
     assert [m.text for m in second] == ["Hello", "Seen it.", "And this one:"]
     assert second[-1].content == ["And this one:", image]
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("error:.*deprecated and will be removed:DeprecationWarning")
+async def test_a_full_run_uses_no_deprecated_message_forms(mock_llm):
+    call = ToolCall(identifier="c1", name="get_weather", arguments={"city": "Paris"})
+
+    def get_weather(city: str) -> str:
+        """Get the weather.
+
+        Args:
+            city: The city.
+        """
+        return f"{city}: 18C and sunny. " * 20
+
+    def chat_with_tools(messages, tools):
+        if messages[-1].role == Role.tool:
+            return Response(message=AssistantMessage("It is sunny in Paris."))
+        return Response(message=AssistantMessage(["Checking.", call]))
+
+    llm = mock_llm()
+    llm._chat_with_tools = chat_with_tools
+    agent = rt.agent_node(
+        name="Weather",
+        tool_nodes=[rt.function_node(get_weather)],
+        system_message="Answer about the weather.",
+        llm=llm,
+        middleware=[ConversationMemory()],
+        model_middleware=[
+            BlockTextInputGuard(pattern=r"\bjailbreak\b"),
+            PIIRedactInputGuard(),
+            InputLengthGuard(max_chars=100_000),
+            ToolOutputSummarizer(
+                mock_llm(custom_response="Sunny."), max_chars=50, summary_max_chars=20
+            ),
+            BlockTextOutputGuard(pattern=r"\bjailbreak\b"),
+            PIIRedactOutputGuard(),
+            OutputLengthGuard(max_chars=100_000),
+        ],
+    )
+
+    result = await rt.Flow("deprecations", agent).ainvoke("Weather in Paris?")
+
+    assert result.text == "It is sunny in Paris."
+    assert [c.name for c, _ in result.tool_invocations] == ["get_weather"]
+    result.encode()
