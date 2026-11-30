@@ -37,27 +37,39 @@ store = VectorStore(InMemoryVectorBackend())
 
 
 async def operations(entry: StoreEntry, query: StoreQuery):
-    await store.write(entry)
+    entry_id = await store.write(entry)
     results = await store.read(query)
     for r in results:
         print(r.rank, r.score, r.entry.content)
 
-    await store.delete(entry.id)
+    await store.delete(entry_id)
     await store.clear(StoreScope(labels={"user_id": "alice"}))
 # --8<-- [end:vs]
 
 
-# --8<-- [start:knn]
-async def knn():
+async def filtered(document_id: str):
+    # --8<-- [start:filters]
+    # Chunks of one document (in any scope) whose metadata has page=4.
+    doc_filter = {"document_id": document_id}
+    entries = await store.find(doc_filter, limit=10, metadata_filters={"page": 4})
+    n = await store.count(doc_filter, metadata_filters={"page": 4})
+    await store.delete_where(doc_filter, metadata_filters={"page": 4})
+    # --8<-- [end:filters]
+
+
+# --8<-- [start:vector_read]
+async def vector_read():
     embedder = OpenAIEmbedding()
     query_vec = (await embedder.aembed(["What is the refund policy?"])).vectors[0]
-    results = await store.nearest_neighbors(
-        embedding=query_vec,
-        k=10,
-        # Omit to search unscoped entries only; ALL_SCOPES searches every scope.
-        scope=StoreScope(labels={"user_id": "alice"}),
+    results = await store.read(
+        StoreQuery(
+            embedding=query_vec,
+            top_k=10,
+            # Omit to search unscoped entries only; ALL_SCOPES searches every scope.
+            scope=StoreScope(labels={"user_id": "alice"}),
+        )
     )
-# --8<-- [end:knn]
+# --8<-- [end:vector_read]
 
 
 # --8<-- [start:e2e]
@@ -98,6 +110,32 @@ async def pgvector():
         dsn="postgresql://...", table="my_index", dim=1536
     )
 # --8<-- [end:pg]
+
+
+# --8<-- [start:close]
+async def pgvector_scoped():
+    backend = await PgvectorBackend.create(dsn="postgresql://...", dim=1536)
+    async with VectorStore(backend) as store:
+        await store.count()
+    # The asyncpg pool is closed here, even if the body raised.
+# --8<-- [end:close]
+
+
+# --8<-- [start:runtime_close]
+from railtracks.retrieval import RetrievalRuntime
+from railtracks.retrieval.chunking import RecursiveCharacterChunker
+
+
+async def runtime_scoped():
+    backend = await PgvectorBackend.create(dsn="postgresql://...", dim=1536)
+    async with RetrievalRuntime(
+        chunker=RecursiveCharacterChunker(chunk_size=800),
+        embedder=OpenAIEmbedding(),
+        store=VectorStore(backend),
+    ) as runtime:
+        await runtime.retrieve("refund policy")
+    # Closing the runtime closes its store, which closes the backend.
+# --8<-- [end:runtime_close]
 
 
 # --8<-- [start:pg_init]
