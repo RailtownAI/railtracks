@@ -2,28 +2,40 @@ name: Unclaim Issues On Closed PR
 
 # Runs as pull_request_target so the token can comment on issues when the PR came from a fork.
 # This workflow never checks out or runs PR code, it only reads the API.
+#
+# Stale PR Triage calls this through workflow_call. A close it performs uses GITHUB_TOKEN,
+# and GitHub starts no workflow run from an event that token caused, so the
+# pull_request_target trigger alone would never see those PRs.
 on:
   pull_request_target:
     types: [closed]
+  workflow_call:
+    inputs:
+      pr_number:
+        description: "The closed PR to post notices for"
+        required: true
+        type: number
 
 permissions: {}
 
 jobs:
   notice:
     name: Comment on issues left without an open PR
-    if: github.event.pull_request.merged == false
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
+      pull-requests: read
 
     steps:
       - uses: actions/github-script@v9
         env:
           TRACKING_LABEL: "kind:tracking"
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
         with:
           script: |
-            const prNumber = context.payload.pull_request.number;
+            const prNumber = Number(process.env.PR_NUMBER);
             const marker = `<!-- pr-closed-notice:pr-${prNumber} -->`;
             const trackingLabel = process.env.TRACKING_LABEL.toLowerCase();
 

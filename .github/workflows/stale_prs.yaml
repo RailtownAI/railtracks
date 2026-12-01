@@ -23,13 +23,16 @@ jobs:
     name: Mark and close inactive PRs
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      closed: ${{ steps.closed.outputs.numbers }}
     permissions:
       # The action reaches PRs through the issues API for labels and comments.
       issues: write
       pull-requests: write
 
     steps:
-      - uses: actions/stale@v11
+      - id: stale
+        uses: actions/stale@v11
         with:
           # Issues are handled by triage, not by this workflow.
           days-before-issue-stale: -1
@@ -56,9 +59,41 @@ jobs:
           close-pr-message: |
             Closing this PR after 2 more days without activity. Thank you for the work you put into it.
 
-            If you want to finish the changes, reopen this PR or open a new one. Please comment on the linked issue first so two people do not pick it up at once.
+            If you want to finish the changes, open a new PR or ask a maintainer to reopen this one. Please comment on the linked issue first so two people do not pick it up at once.
 
           # Oldest PRs first, so the per-run budget goes to the most overdue.
           ascending: true
           operations-per-run: 100
           debug-only: ${{ inputs.dry_run == true }}
+
+      # The action records a close before it checks debug-only, so a dry run
+      # reports PRs it did not touch. Narrowing to numbers also keeps the action's
+      # serialized options, repo token included, out of the job output.
+      - id: closed
+        uses: actions/github-script@v9
+        env:
+          CLOSED: ${{ steps.stale.outputs.closed-issues-prs }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        with:
+          script: |
+            const closed =
+              process.env.DRY_RUN === "true" ? [] : JSON.parse(process.env.CLOSED || "[]");
+            const numbers = closed.map((pr) => pr.number);
+            core.info(`Closed this run: ${numbers.length ? numbers.join(", ") : "none"}.`);
+            core.setOutput("numbers", JSON.stringify(numbers));
+
+  # A close above cannot trigger the notice workflow on its own, so call it directly.
+  notice:
+    name: Notify issues for PR #${{ matrix.pr }}
+    needs: stale
+    if: needs.stale.outputs.closed != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.stale.outputs.closed) }}
+    permissions:
+      issues: write
+      pull-requests: read
+    uses: ./.github/workflows/pr_closed_issue_notice.yaml
+    with:
+      pr_number: ${{ matrix.pr }}
