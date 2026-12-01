@@ -59,7 +59,7 @@ jobs:
               { owner: context.repo.owner, repo: context.repo.repo, number: prNumber }
             );
 
-            const contributing = `https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md#finding-something-to-work-on`;
+            const contributing = `https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md#claiming-an-issue`;
             const notified = [];
 
             for (const issue of repository.pullRequest.closingIssuesReferences.nodes) {
@@ -67,6 +67,10 @@ jobs:
 
               const labels = issue.labels.nodes.map((l) => l.name.toLowerCase());
               if (labels.includes(trackingLabel)) continue;
+
+              // CONTRIBUTING.md opens only `help wanted` issues to community PRs, so the
+              // rest are untriaged or maintainer-owned and are not free to claim.
+              if (!labels.includes("help wanted")) continue;
 
               // A tracking issue aside, leave the issue alone while another PR is still open against it.
               const otherOpenPr = issue.closedByPullRequestsReferences.nodes.some(
