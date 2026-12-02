@@ -2,12 +2,13 @@ name: Stale PR Triage
 
 on:
   schedule:
-    # Daily at 16:00 UTC (09:00 PT / 12:00 ET).
-    - cron: "0 16 * * *"
+    # Twice daily at 04:00 and 16:00 UTC, so a PR waits at most 12 hours for the
+    # label to catch up with its review state.
+    - cron: "0 4,16 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Log what would be marked or closed without changing anything"
+        description: "Log what would be labelled, marked or closed without changing anything"
         required: false
         default: false
         type: boolean
@@ -31,6 +32,141 @@ jobs:
       pull-requests: write
 
     steps:
+      # A scheduled run acts in the base repository with a write token and no fork
+      # restriction, so it can set the label the stale step filters on. A
+      # pull_request_review run cannot: on a PR from a fork its token is read-only.
+      - name: Sync status:waiting-on-author from review state
+        uses: actions/github-script@v9
+        env:
+          WAITING_LABEL: "status:waiting-on-author"
+          EXEMPT_LABELS: "status:keep-open,status:blocked"
+          DRY_RUN: ${{ inputs.dry_run }}
+        with:
+          script: |
+            const label = process.env.WAITING_LABEL;
+            const exempt = new Set(process.env.EXEMPT_LABELS.split(",").map((s) => s.trim()));
+            const dryRun = process.env.DRY_RUN === "true";
+            const MAINTAINER = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+            const query = `
+              query($owner: String!, $repo: String!, $cursor: String) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequests(states: OPEN, first: 50, after: $cursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      number
+                      isDraft
+                      reviewDecision
+                      author { login }
+                      labels(first: 30) { nodes { name } }
+                      timelineItems(last: 100, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
+                        nodes {
+                          __typename
+                          ... on PullRequestCommit { commit { author { user { login } } } }
+                          ... on HeadRefForcePushedEvent { actor { login } }
+                          ... on IssueComment { author { login } }
+                          ... on PullRequestReview { author { login } state authorAssociation }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            `;
+
+            const prs = [];
+            let cursor = null;
+            for (;;) {
+              const { repository } = await github.graphql(query, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                cursor,
+              });
+              prs.push(...repository.pullRequests.nodes);
+              if (!repository.pullRequests.pageInfo.hasNextPage) break;
+              cursor = repository.pullRequests.pageInfo.endCursor;
+            }
+
+            const actorOf = (item) =>
+              item.author?.login ?? item.actor?.login ?? item.commit?.author?.user?.login ?? null;
+
+            const rows = [];
+            for (const pr of prs) {
+              if (!pr.author) continue;
+
+              const names = pr.labels.nodes.map((l) => l.name);
+              if (names.some((n) => exempt.has(n))) continue;
+              const hasLabel = names.includes(label);
+
+              let waiting = false;
+              let why = "no changes requested";
+
+              if (pr.isDraft) {
+                why = "draft";
+              } else if (pr.reviewDecision === "CHANGES_REQUESTED") {
+                const items = pr.timelineItems.nodes;
+                // Timeline order is event order, so position alone settles who moved
+                // last. Commit dates are not push times and would misread a branch
+                // whose commits were written well before they were pushed.
+                const lastRequest = items.findLastIndex(
+                  (i) =>
+                    i.__typename === "PullRequestReview" &&
+                    i.state === "CHANGES_REQUESTED" &&
+                    MAINTAINER.has(i.authorAssociation)
+                );
+                if (lastRequest === -1) {
+                  why = "review older than the timeline window";
+                } else {
+                  const replied = items
+                    .slice(lastRequest + 1)
+                    .some((i) => actorOf(i) === pr.author.login);
+                  waiting = !replied;
+                  why = replied ? "author replied after the review" : "author has not replied";
+                }
+              }
+
+              if (waiting === hasLabel) continue;
+              rows.push([`#${pr.number}`, waiting ? "add" : "remove", why]);
+              if (dryRun) continue;
+
+              const ref = {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+              };
+              if (waiting) {
+                await github.rest.issues.addLabels({ ...ref, labels: [label] });
+              } else {
+                try {
+                  await github.rest.issues.removeLabel({ ...ref, name: label });
+                } catch (err) {
+                  if (err.status !== 404) throw err;
+                }
+              }
+            }
+
+            for (const [pr, action, why] of rows) {
+              core.info(`${action} ${label} on ${pr}: ${why}`);
+            }
+            core.info(`Scanned ${prs.length} open PRs, ${rows.length} label change(s).`);
+
+            const summary = core.summary
+              .addHeading(dryRun ? "Waiting-on-author sync (dry run)" : "Waiting-on-author sync", 3)
+              .addRaw(`Scanned **${prs.length}** open PRs.\n\n`);
+            if (rows.length) {
+              summary.addTable([
+                [
+                  { data: "PR", header: true },
+                  { data: "Action", header: true },
+                  { data: "Why", header: true },
+                ],
+                ...rows,
+              ]);
+            } else {
+              summary.addRaw("No label changes needed.\n");
+            }
+            await summary.write();
+
       - id: stale
         uses: actions/stale@v11
         with:
