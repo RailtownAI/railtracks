@@ -46,7 +46,6 @@ jobs:
             const label = process.env.WAITING_LABEL;
             const exempt = new Set(process.env.EXEMPT_LABELS.split(",").map((s) => s.trim()));
             const dryRun = process.env.DRY_RUN === "true";
-            const MAINTAINER = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
             const query = `
               query($owner: String!, $repo: String!, $cursor: String) {
@@ -65,7 +64,7 @@ jobs:
                           ... on PullRequestCommit { commit { author { user { login } } } }
                           ... on HeadRefForcePushedEvent { actor { login } }
                           ... on IssueComment { author { login } }
-                          ... on PullRequestReview { author { login } state authorAssociation }
+                          ... on PullRequestReview { author { login } state authorCanPushToRepository }
                         }
                       }
                     }
@@ -108,11 +107,14 @@ jobs:
                 // Timeline order is event order, so position alone settles who moved
                 // last. Commit dates are not push times and would misread a branch
                 // whose commits were written well before they were pushed.
+                //
+                // Push access identifies a maintainer; authorAssociation cannot, because
+                // a private organization member reads as CONTRIBUTOR to this token.
                 const lastRequest = items.findLastIndex(
                   (i) =>
                     i.__typename === "PullRequestReview" &&
                     i.state === "CHANGES_REQUESTED" &&
-                    MAINTAINER.has(i.authorAssociation)
+                    i.authorCanPushToRepository
                 );
                 if (lastRequest === -1) {
                   why = "review older than the timeline window";
@@ -177,9 +179,9 @@ jobs:
           days-before-pr-stale: 7
           days-before-pr-close: 2
 
-          # Only PRs a maintainer has handed back to the author: the label goes on by hand
-          # with a changes-requested review and comes off when the author pushes or comments
-          # (Track PRs Waiting On Author), so review latency on our side can't age a PR out.
+          # Only PRs a maintainer has handed back to the author. The step above puts the
+          # label on, and Track PRs Waiting On Author takes it off as soon as the author
+          # pushes or comments, so review latency on our side can't age a PR out.
           any-of-pr-labels: "status:waiting-on-author"
 
           stale-pr-label: "status:stale"
