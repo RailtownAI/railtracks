@@ -1,0 +1,56 @@
+name: Track PRs Waiting On Author
+
+# Clears the status:waiting-on-author label that Stale PR Triage filters on once the
+# author pushes or comments, so the stale clock only runs while the ball is with them.
+# Maintainers add the label by hand when requesting changes: a pull_request_review run
+# on a fork PR gets a read-only token and cannot add it.
+on:
+  pull_request_target:
+    types: [synchronize]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  label:
+    name: Clear the label when the author acts
+    # Author pushes or comments -> remove.
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request.url &&
+        github.event.comment.user.login == github.event.issue.user.login)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+
+    steps:
+      - uses: actions/github-script@v9
+        env:
+          WAITING_LABEL: "status:waiting-on-author"
+        with:
+          script: |
+            const label = process.env.WAITING_LABEL;
+            const target = context.payload.pull_request ?? context.payload.issue;
+
+            // The event payload already carries the labels, so an absent one costs no API call.
+            if (!(target.labels ?? []).some((l) => l.name === label)) {
+              core.info(`#${target.number} does not carry ${label}.`);
+              return;
+            }
+
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: target.number,
+                name: label,
+              });
+              core.info(`Removed ${label} from #${target.number}.`);
+            } catch (err) {
+              if (err.status !== 404) throw err;
+              core.info(`${label} was already gone from #${target.number}.`);
+            }
