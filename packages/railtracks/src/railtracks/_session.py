@@ -62,7 +62,7 @@ class Session:
 
     Args:
         name (str | None, optional): Optional name for the session. This name will be included in the saved state file if `save_state` is True.
-        context (Dict[str, Any], optional): A dictionary of global context variables to be used during the execution.
+        context (Dict[str, Any], optional): A dictionary of global context variables to be used during the execution. The session works on its own shallow copy, so keys it puts or deletes never reach this dictionary or another session started from it.
         flow_name (str | None, optional): The name of the flow this session is associated with.
         flow_id (str | None, optional): The unique identifier of the flow this session is associated with.
         timeout (float, optional): The maximum number of seconds to wait for a response to your top-level request.
@@ -102,8 +102,8 @@ class Session:
             payload_callback=payload_callback,
         )
 
-        if context is None:
-            context = {}
+        # shallow, so each session gets its own keys without copying the values
+        context = {} if context is None else dict(context)
 
         self.name = name
         self.flow_name = flow_name
