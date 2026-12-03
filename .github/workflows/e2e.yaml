@@ -20,14 +20,14 @@ jobs:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    environment: github-ci-app
+    environment: cicd
     permissions: {}
     steps:
       - uses: actions/create-github-app-token@v3
         id: app-token
         with:
           client-id: ${{ vars.GH_APP_CI_CLIENT_ID }}
-          private-key: ${{ secrets.GH_APP_CI_SECRET }}
+          private-key: ${{ secrets.GH_APP_CI_PRIVATE_KEY }}
           permission-actions: write
 
       - name: Dispatch E2E workflow
