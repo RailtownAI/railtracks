@@ -10,7 +10,6 @@ permissions:
 
 env:
   PYTHON_VERSION: "3.11"
-  FAILURE_ISSUE_TITLE: "E2E tests failing on main"
 
 jobs:
   # Scheduled runs are attributed to whoever last edited the cron line, so the schedule only
@@ -73,16 +72,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       issues: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/report_e2e_failure.sh
+          sparse-checkout-cone-mode: false
+
       - name: Open or update the failure issue
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$FAILURE_ISSUE_TITLE\" in:title" --json number --jq '.[0].number')
-          if [ -n "$existing" ]; then
-            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Failed again: $RUN_URL"
-          else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$FAILURE_ISSUE_TITLE" --body "The E2E workflow failed on main: $RUN_URL"
-          fi
+        run: ./scripts/report_e2e_failure.sh
