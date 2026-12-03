@@ -7,7 +7,7 @@ set -euo pipefail
 
 TITLE="E2E tests failing on main"
 
-existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --author "app/github-actions" \
   --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
 
 if [ -n "$existing" ]; then

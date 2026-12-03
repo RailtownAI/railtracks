@@ -68,7 +68,8 @@ jobs:
   report_failure:
     name: Report failure
     needs: [dispatch, end_to_end_tests]
-    if: failure() && github.ref == 'refs/heads/main'
+    # A job that hits timeout-minutes ends as cancelled, not failure.
+    if: github.ref == 'refs/heads/main' && (failure() || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -79,6 +80,7 @@ jobs:
         with:
           sparse-checkout: scripts/report_e2e_failure.sh
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Open or update the failure issue
         env:
