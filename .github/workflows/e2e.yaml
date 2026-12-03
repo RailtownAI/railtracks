@@ -68,8 +68,9 @@ jobs:
   report_failure:
     name: Report failure
     needs: [dispatch, end_to_end_tests]
-    # A job that hits timeout-minutes ends as cancelled, not failure.
-    if: github.ref == 'refs/heads/main' && (failure() || contains(needs.*.result, 'cancelled'))
+    # A job that hits timeout-minutes ends as cancelled, not failure; !cancelled() still skips a
+    # run someone cancels by hand.
+    if: github.ref == 'refs/heads/main' && (failure() || contains(needs.*.result, 'cancelled')) && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
