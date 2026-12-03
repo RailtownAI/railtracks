@@ -10,10 +10,34 @@ permissions:
 
 env:
   PYTHON_VERSION: "3.11"
+  FAILURE_ISSUE_TITLE: "E2E tests failing on main"
 
 jobs:
+  # Scheduled runs are attributed to whoever last edited the cron line, so the schedule only
+  # re-dispatches this workflow with the github-ci app's token and the tests run as the app.
+  dispatch:
+    name: Dispatch E2E as github-ci
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: github-ci-app
+    permissions: {}
+    steps:
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.GH_APP_CI_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_CI_SECRET }}
+          permission-actions: write
+
+      - name: Dispatch E2E workflow
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/e2e.yaml/dispatches" -f ref=main
+
   end_to_end_tests:
     name: End to End Tests
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -40,3 +64,25 @@ jobs:
 
         run: |
           pytest -s -v --junit-xml=end-to-end-test-results.xml  packages/railtracks/tests/end_to_end packages/railtracks/tests/llm_live_tests
+
+  # App-triggered runs email nobody, so a failure on main is reported as an issue instead.
+  report_failure:
+    name: Report failure
+    needs: [dispatch, end_to_end_tests]
+    if: failure() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$FAILURE_ISSUE_TITLE\" in:title" --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$FAILURE_ISSUE_TITLE" --body "The E2E workflow failed on main: $RUN_URL"
+          fi
