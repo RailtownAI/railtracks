@@ -129,3 +129,14 @@ Agent = rt.agent_node("agent", llm=..., tool_nodes=[fn_a, fn_b])
 Agent.tool_nodes()                            # -> [FnANode, FnBNode]
 [t.tool_info() for t in Agent.tool_nodes()]   # the Tool schemas the LLM sees
 ```
+## Tool costs are not tracked
+
+Railtracks records the cost of LLM calls it makes through `rt` models, not what a
+function node spends on the APIs it calls itself. A search, scraping, image, or
+speech API called inside a function node does not appear in the visualizer's
+node or session cost totals.
+
+Track that spend yourself next to the call, and see
+[Tool and API Cost](../../../observability/agenthub/tool_cost.md) for the
+workaround and the open reporting-API request
+([#1860](https://github.com/RailtownAI/railtracks/issues/1860)).
