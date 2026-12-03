@@ -13,7 +13,7 @@ The user wants to build an agent using the railtracks framework: $ARGUMENTS
 - **Agents** are created with `rt.agent_node()`. Its behaviour depends on whether tools or a structured output schema are passed (see below).
 - **Flows** wrap an agent or async function as the entry point and handle execution, config, and context.
 - **`rt.call()`** is used inside async workflows to call agents or nodes directly.
-- **Results**: `flow.invoke()`, `await flow.ainvoke()` and `await rt.call()` on an agent return a response object. Read a text agent's reply with `.text` (a `str`) and an `output_schema` agent's with `.structured` (an instance of your schema). The full conversation is on `.message_history`. Don't read a text agent's `.content`: it becomes a list of parts in railtracks 1.9.0. Read messages with `message.text` too.
+- **Results**: `flow.invoke()`, `await flow.ainvoke()` and `await rt.call()` on an agent return a response object. Read a text agent's reply with `.text` (a `str`) and an `output_schema` agent's with `.structured` (an instance of your schema). The full conversation is on `.message_history`. For a text agent `.content` is a list of text and attachments, not a `str`; read messages with `message.text` too.
 
 ### What `agent_node` builds
 `rt.agent_node()` builds one node behind the scenes — there is no separate named type to pick. What you pass changes what the agent does at runtime:

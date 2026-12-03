@@ -15,12 +15,7 @@ from railtracks.context.central import (
 from railtracks.context.scope_link import ScopeLink
 from railtracks.context.session_context import ScopeEntry, ScopeKind
 from railtracks.interaction._call import call as call_node
-from railtracks.llm import (
-    MessageHistory,
-    Response,
-    ToolMessage,
-    ToolResponse,
-)
+from railtracks.llm import MessageHistory, Response, ToolMessage
 from railtracks.llm.middleware import ModelOnlyMiddleware
 from railtracks.llm.tools.tool import Tool
 from railtracks.utils.logging.create import get_rt_logger
@@ -36,6 +31,10 @@ _SummaryKey = tuple[str, str, str]
 _SummaryCache = dict[_SummaryKey, str | None]
 
 
+def _summary_key(message: ToolMessage) -> _SummaryKey:
+    return (message.tool_call_id, message.name, message.text)
+
+
 class ToolOutputSummarizer(ModelOnlyMiddleware):
     """Replace oversized tool results in model history with concise summaries.
 
@@ -44,8 +43,9 @@ class ToolOutputSummarizer(ModelOnlyMiddleware):
     next agent model call. The summary call receives a bounded excerpt of the
     result and does not receive the agent's tools.
 
-    If summarization fails or returns non-text content, the original tool result
-    is retained and the agent call continues.
+    Only the text of a result is summarized; its attachments stay in place. If
+    summarization fails or returns non-text content, the original tool result is
+    retained and the agent call continues.
 
     Args:
         summarizer: Model or no-argument model factory used only to summarize
@@ -103,46 +103,27 @@ class ToolOutputSummarizer(ModelOnlyMiddleware):
         tools: list[Tool] | None,
     ) -> Response:
         summaries = self._summaries_for_run()
-        pending: dict[_SummaryKey, ToolResponse] = {}
-        for message in message_history:
-            if not isinstance(message, ToolMessage):
-                continue
-            result = message.content.result
-            if not isinstance(result, str) or len(result) <= self._max_chars:
-                continue
-
-            identifier = message.content.identifier
-            cache_key = (identifier, message.content.name, result)
-            if cache_key not in summaries:
-                pending[cache_key] = message.content
-
+        oversized = {
+            index: message
+            for index, message in enumerate(message_history)
+            if isinstance(message, ToolMessage) and len(message.text) > self._max_chars
+        }
+        keys = dict.fromkeys(_summary_key(m) for m in oversized.values())
+        pending = [key for key in keys if key not in summaries]
         if pending:
             await asyncio.gather(
-                *(
-                    self._cache_summary(cache_key, response, summaries)
-                    for cache_key, response in pending.items()
-                )
+                *(self._cache_summary(key, summaries) for key in pending)
             )
 
         summarized_history = MessageHistory(message_history)
-        for index, message in enumerate(message_history):
-            if not isinstance(message, ToolMessage):
-                continue
-            result = message.content.result
-            if not isinstance(result, str) or len(result) <= self._max_chars:
-                continue
-            summary = summaries.get(
-                (message.content.identifier, message.content.name, result)
-            )
+        for index, message in oversized.items():
+            summary = summaries.get(_summary_key(message))
             if summary is None:
                 continue
-
             summarized_history[index] = ToolMessage(
-                ToolResponse(
-                    identifier=message.content.identifier,
-                    name=message.content.name,
-                    result=summary,
-                )
+                [summary, *message.attachments],
+                tool_call_id=message.tool_call_id,
+                name=message.name,
             )
 
         return await call(summarized_history, schema, tools)
@@ -189,13 +170,11 @@ class ToolOutputSummarizer(ModelOnlyMiddleware):
                 del self._summaries_by_scope[scope_id]
 
     async def _cache_summary(
-        self,
-        cache_key: _SummaryKey,
-        response: ToolResponse,
-        summaries: _SummaryCache,
+        self, cache_key: _SummaryKey, summaries: _SummaryCache
     ) -> None:
+        _, tool_name, result = cache_key
         try:
-            summary = await self._summarize(response.name, response.result)
+            summary = await self._summarize(tool_name, result)
         except Exception as error:
             logger.warning("Tool output summarization failed: %r", error)
             summary = None
@@ -220,10 +199,7 @@ class ToolOutputSummarizer(ModelOnlyMiddleware):
             f"<tool-output>\n{excerpt}\n</tool-output>"
         )
         response = await call_node(self._summarizer, prompt)
-        if not isinstance(response.content, str):
-            raise TypeError("summarizer must return a text response")
-
-        summary = response.content.strip()
+        summary = response.text.strip()
         if not summary:
             raise ValueError("summarizer returned an empty response")
         if len(summary) > self._summary_max_chars:
