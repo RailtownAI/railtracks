@@ -5,10 +5,37 @@ This module contains tests for railtracks.llm.tools.tool.Tool.
 """
 
 import warnings
+from decimal import Decimal
+from enum import Enum
+from typing import Any, Optional
 
 import pytest
 from railtracks.llm.tools import Parameter, Tool
 from railtracks.llm.tools.tool import ToolCreationError, to_tool_name
+
+
+class UnsupportedParameterType:
+    pass
+
+
+def _takes_bytes(value: bytes):
+    return value
+
+
+def _takes_decimal(value: Decimal):
+    return value
+
+
+def _takes_custom_type(value: UnsupportedParameterType):
+    return value
+
+
+def _takes_list_of_bytes(values: list[bytes]):
+    return values
+
+
+def _takes_bytes_or_text(value: bytes | str):
+    return value
 
 
 class TestToolFromSchemaDict:
@@ -350,3 +377,76 @@ class TestToolNames:
         tool = Tool.from_function(get_weather, name="Get Weather")
 
         assert tool.name == "Get_Weather"
+
+
+class TestToolInferredParameterTypes:
+    @pytest.mark.parametrize("annotation", [Any, Optional[Any], list[Any]])
+    def test_any_annotations_are_accepted(self, annotation):
+        def function(value):
+            return value
+
+        function.__annotations__["value"] = annotation
+        assert Tool.from_function(function).parameters[0].name == "value"
+
+    @pytest.mark.parametrize("annotation", [list[bytes] | None, list[list[bytes]]])
+    def test_nested_unsupported_annotation_reports_context(self, annotation):
+        def function(value):
+            return value
+
+        function.__annotations__["value"] = annotation
+        with pytest.raises(ToolCreationError, match="function.*value.*bytes"):
+            Tool.from_function(function)
+
+    def test_enum_annotation_suggests_literal(self):
+        class Color(str, Enum):
+            RED = "red"
+
+        def function(value: Color):
+            return value
+
+        with pytest.raises(ToolCreationError, match=r"Literal\["):
+            Tool.from_function(function)
+
+    @pytest.mark.parametrize(
+        "function",
+        [
+            _takes_bytes,
+            _takes_decimal,
+            _takes_custom_type,
+            _takes_list_of_bytes,
+            _takes_bytes_or_text,
+        ],
+    )
+    def test_rejects_unmapped_annotations(self, function):
+        with pytest.raises(ToolCreationError, match="Unmapped Python type"):
+            Tool.from_function(function)
+
+    def test_unannotated_parameter_keeps_generic_object_schema(self):
+        def accepts_anything(value):
+            return value
+
+        tool = Tool.from_function(accepts_anything)
+
+        assert tool.parameters[0].param_type == "object"
+
+
+class TestToolFromMCP:
+    def test_invalid_parameter_schema_raises_creation_error(self):
+        mcp_tool = type(
+            "MCPTool",
+            (),
+            {
+                "name": "broken_tool",
+                "description": "Has an invalid parameter schema.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"value": {"type": "not-a-schema-type"}},
+                },
+            },
+        )()
+
+        with pytest.raises(
+            ToolCreationError,
+            match="failed to parse schema for parameter 'value'",
+        ):
+            Tool.from_mcp(mcp_tool)

@@ -1,5 +1,6 @@
 import asyncio
 import threading
+import warnings
 from contextlib import AsyncExitStack
 from datetime import timedelta
 from typing import Any
@@ -15,6 +16,7 @@ from typing_extensions import Type
 
 from railtracks.built_nodes.function.node_builder import FunctionNodeBuilder
 from railtracks.llm import Tool
+from railtracks.llm.tools.tool import ToolCreationError
 from railtracks.nodes.nodes import Node
 from railtracks.utils.logging import get_rt_logger
 
@@ -372,7 +374,21 @@ class MCPServer:
         self.client = MCPAsyncClient(self.config, self.client_session)
         await self.client.connect()
         tools = await self.client.list_tools()
-        self._tools = [from_mcp(tool, self.client, self._loop) for tool in tools]
+        self._tools = []
+        for tool in tools:
+            try:
+                self._tools.append(from_mcp(tool, self.client, self._loop))
+            except (
+                ToolCreationError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+            ) as e:
+                warnings.warn(
+                    f"Skipping MCP tool {tool.name!r}: {e!r}",
+                    stacklevel=2,
+                )
 
     def close(self, join_timeout: float = 5.0):
         """

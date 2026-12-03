@@ -154,7 +154,8 @@ class Tool:
                     )
                 except ValueError as e:
                     raise ToolCreationError(
-                        f"Tool {name!r}: failed to parse schema for parameter '{param_name}': {e}",
+                        f"Tool {name!r}: failed to parse schema for parameter "
+                        f"'{param_name}': {e!r}",
                         notes=[
                             "Check that the parameter's 'type' is a valid JSON schema type."
                         ],
@@ -288,9 +289,18 @@ class Tool:
                 )
                 handler = next(h for h in handlers if h.can_handle(annotation))
 
-                param_obj = handler.create_parameter(
-                    param.name, annotation, description, required
-                )
+                try:
+                    param_obj = handler.create_parameter(
+                        param.name, annotation, description, required
+                    )
+                except ValueError as e:
+                    raise ToolCreationError(
+                        f"Tool {function_name!r}: invalid annotation for parameter "
+                        f"{param.name!r}: {e!r}",
+                        notes=[
+                            "Use a supported type or describe enum values with Literal[...]."
+                        ],
+                    ) from e
 
                 parameters.append(param_obj)
 
@@ -333,14 +343,14 @@ class Tool:
             required = name in required_fields
             try:
                 param_objs.add(parse_json_schema_to_parameter(name, prop, required))
-            except Exception as e:
-                warnings.warn(
-                    f"Tool {tool.name!r}: failed to parse schema for parameter '{name}': {e}. Falling back to basic object."
-                )
-                # Fallback to a basic object parameter if parsing fails (e.g. invalid type string)
-                param_objs.add(
-                    Parameter(name=name, param_type="object", required=required)
-                )
+            except (ValueError, TypeError, KeyError, AttributeError) as e:
+                raise ToolCreationError(
+                    f"Tool {tool.name!r}: failed to parse schema for parameter "
+                    f"'{name}': {e!r}",
+                    notes=[
+                        "Check that the parameter's 'type' is a valid JSON schema type."
+                    ],
+                ) from e
 
         return cls(name=tool.name, detail=tool.description, parameters=param_objs)
 

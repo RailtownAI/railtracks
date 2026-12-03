@@ -278,10 +278,17 @@ class DefaultParameterHandler(ParameterHandler):
         if isinstance(param_annotation, Parameter):
             return param_annotation  # pass-through if already a Parameter
 
-        mapped_type = ParameterType.from_python_type(param_annotation).value
+        if (
+            param_annotation is Any
+            or param_annotation is inspect.Parameter.empty
+            or not isinstance(param_annotation, type)
+        ):
+            param_type = ParameterType.OBJECT
+        else:
+            param_type = ParameterType.from_python_type(param_annotation, strict=True)
         return Parameter(
             name=param_name,
-            param_type=mapped_type,
+            param_type=param_type,
             description=description,
             required=required,
         )
