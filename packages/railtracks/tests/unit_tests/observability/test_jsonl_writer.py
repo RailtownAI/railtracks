@@ -3,6 +3,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+import railtracks as rt
 from railtracks.observability import (
     EVENTS_DIR_ENV,
     SCOPE_RETRIEVAL,
@@ -10,6 +11,7 @@ from railtracks.observability import (
     Event,
     JsonlWriter,
     Timestamp,
+    configure_writers,
 )
 
 
@@ -260,3 +262,71 @@ def test_a_late_event_after_completion_appends_to_the_same_file(tmp_path: Path):
         "session.completed",
         "late",
     ]
+
+
+@pytest.mark.parametrize("closing_event", ["deferred.completed", "deferred.failed"])
+def test_late_deferred_events_append_to_the_same_file_and_leave_no_handle(
+    tmp_path: Path, closing_event: str
+):
+    writer = JsonlWriter(tmp_path)
+    writer.start()
+    for event_type in ["session.completed", "deferred.started", closing_event]:
+        writer.write(
+            _make_session_event(SCOPE_SESSION, scope_id="s1", event_type=event_type)
+        )
+
+    assert writer._files == {}
+    lines = (tmp_path / "s1.jsonl").read_text().splitlines()
+    assert [_parse_line(line).event_type for line in lines] == [
+        "session.completed",
+        "deferred.started",
+        closing_event,
+    ]
+
+
+def test_a_deferred_job_started_event_keeps_the_file_open_until_it_ends(
+    tmp_path: Path,
+):
+    writer = JsonlWriter(tmp_path)
+    writer.start()
+    writer.write(
+        _make_session_event(SCOPE_SESSION, scope_id="s1", event_type="deferred.started")
+    )
+    assert "s1" in writer._files
+
+    writer.write(
+        _make_session_event(
+            SCOPE_SESSION, scope_id="s1", event_type="deferred.completed"
+        )
+    )
+    assert writer._files == {}
+
+
+def test_real_runs_that_defer_leave_no_file_handles_behind(tmp_path: Path):
+    writer = JsonlWriter(tmp_path)
+    configure_writers([writer])
+
+    @rt.function_node
+    def entry(q: str) -> str:
+        """Defer a job, then answer.
+
+        Args:
+            q: The question.
+        Returns:
+            The answer.
+        """
+        rt.defer(lambda: None)
+        return "42"
+
+    flow = rt.Flow("handles", entry_point=entry)
+    for _ in range(50):
+        flow.invoke("q")
+
+    assert flow.drain(30) is True
+    assert writer._files == {}
+    for path in tmp_path.glob("*.jsonl"):
+        types = [
+            json.loads(line)["event_type"] for line in path.read_text().splitlines()
+        ]
+        assert types[-1] == "deferred.completed"
+        assert types.count("session.started") == 1

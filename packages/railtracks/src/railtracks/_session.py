@@ -12,6 +12,7 @@ from railtracks.exceptions.messages.exception_messages import (
 )
 from railtracks.paths import ensure_gitignore, resolve_railtracks_home
 
+from . import deferred
 from .context.central import (
     ContextVarScopeManager,
     delete_globals,
@@ -180,6 +181,13 @@ class Session:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            self._finalize()
+        finally:
+            # After the session is fully closed, and even if closing it raised
+            deferred._release(self._identifier, self.flow_id)
+
+    def _finalize(self):
         if self.executor_config.save_state:
             try:
                 railtracks_dir = resolve_railtracks_home()
@@ -234,9 +242,8 @@ class Session:
         try:
             if self.executor_config.payload_callback is not None:
                 self.executor_config.payload_callback(self.payload())
-        except Exception:
-            # TODO: add logging here.
-            pass
+        except Exception as e:
+            logger.warning("payload_callback raised %r", e)
 
         # Keep the folded result and release only the buffered events (the collector is shared)
         self._internals = _node_internals.internals_for(self._identifier)

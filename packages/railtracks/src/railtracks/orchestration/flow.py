@@ -8,6 +8,7 @@ from typing import Any, Callable, Coroutine, Generic, ParamSpec, TypeVar
 
 from railtracks.built_nodes.function.base import RTFunction
 
+from .. import deferred
 from ..nodes.nodes import Node
 from .connection import FlowConnection
 
@@ -112,6 +113,26 @@ class Flow(Generic[_P, _TOutput]):
 
     def invoke(self, *args: _P.args, **kwargs: _P.kwargs) -> _TOutput:
         return self.connect().invoke(*args, **kwargs)
+
+    def drain(self, timeout: float | None = None) -> bool:
+        """Wait for the work this flow's runs deferred with ``rt.defer``.
+
+        Deferred jobs never delay ``invoke`` or ``ainvoke``, and any still pending when the
+        process exits are finished first, so this is only needed in scripts and tests that
+        want the results before moving on. It blocks, so from async code call it with
+        ``await asyncio.to_thread(flow.drain)``. Jobs of runs that are still in progress
+        are not waited for.
+
+        Args:
+            timeout: Maximum seconds to wait, or ``None`` to wait for as long as it takes.
+
+        Returns:
+            ``True`` if this flow has no deferred work left, ``False`` if the timeout expired first.
+
+        Raises:
+            RuntimeError: If called from inside a deferred job, which would wait on itself.
+        """
+        return deferred.drain(self.equality_hash(), timeout)
 
     def equality_hash(self) -> str:
         """Return a stable hash that identifies this flow's configuration.
