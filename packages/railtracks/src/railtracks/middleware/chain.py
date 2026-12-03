@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 from typing import (
     Any,
@@ -44,6 +45,10 @@ def _scoped(
             await emit(invocation_event)
             try:
                 result = await wrapped(*args, **kwargs)
+
+            except asyncio.CancelledError as e:
+                await emit(MiddlewareFailureEvent.from_exception(e, cancelled=True))
+                raise
 
             except Exception as e:
                 event = MiddlewareFailureEvent.from_exception(e)

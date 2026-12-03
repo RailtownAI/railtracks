@@ -105,6 +105,14 @@ async def _llm_observe(
     await emit(invocation_event)
     try:
         response: Response = await call(message_history, schema, tools)
+    except asyncio.CancelledError as e:
+        event = LLMFailureEvent.from_exception(
+            e,
+            message_input=prev_message_history,
+            cancelled=True,
+        )
+        await emit(event)
+        raise
     except Exception as e:
         event = LLMFailureEvent.from_exception(e, message_input=prev_message_history)
         await emit(event)

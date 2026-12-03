@@ -7,6 +7,7 @@ models emit nothing and raise ``DecisionProviderError``; here a node's request g
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 from railtracks.context.central import get_current_scope, is_context_active
@@ -95,6 +96,17 @@ async def invoke_decision(
 
     try:
         response = await model.aask(state, schema)
+    except asyncio.CancelledError as e:
+        if observed:
+            await emit(
+                DecisionFailureEvent.from_exception(
+                    e,
+                    decision_id=decision_id,
+                    model_name=model.model_name,
+                    cancelled=True,
+                )
+            )
+        raise
     except Exception as e:
         if observed:
             # the model's own error, before translation, is what the record keeps

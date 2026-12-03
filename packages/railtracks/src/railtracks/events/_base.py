@@ -239,9 +239,11 @@ class ParentEventBase(
 class FailureMixin:
     exception_name: str
     exception_message: str
+    cancelled: bool = False
+    """True when the call ended because it was cancelled, not because it failed."""
 
     @classmethod
-    def from_exception(cls, exc: Exception, **kwargs) -> Self:
+    def from_exception(cls, exc: BaseException, **kwargs) -> Self:
         return cls(
             exception_name=type(exc).__name__,
             exception_message=str(exc),

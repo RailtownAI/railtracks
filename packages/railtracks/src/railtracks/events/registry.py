@@ -77,7 +77,11 @@ _BASE: dict[str, ColumnSpec] = {"timestamp": TIMESTAMP}
 # the ``parent`` flattening on top.
 _CREATION = {**_BASE, **_SPATIAL_PARENT}
 _PARENT_EVENT = {**_CREATION, **_PARENT}
-_FAILURE = {"exception_name": STRING, "exception_message": STRING}
+_FAILURE = {
+    "exception_name": STRING,
+    "exception_message": STRING,
+    "cancelled": BOOLEAN,
+}
 
 
 # ---- the table -------------------------------------------------------------

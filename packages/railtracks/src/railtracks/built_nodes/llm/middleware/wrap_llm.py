@@ -1,3 +1,4 @@
+import asyncio
 import functools
 from typing import Awaitable, Callable, overload
 
@@ -95,6 +96,14 @@ def wrap_llm(
 
             try:
                 response = await fn(llm_call, message_history, schema, tools)
+            except asyncio.CancelledError as e:
+                failure_event = MiddlewareModelFailureEvent.from_exception(
+                    e,
+                    cancelled=True,
+                )
+                await emit(failure_event)
+                raise
+
             except Exception as e:
                 failure_event = MiddlewareModelFailureEvent.from_exception(e)
                 await emit(failure_event)
