@@ -6,10 +6,24 @@ parameter descriptions and other documentation.
 """
 
 import re
-from typing import Dict
+from typing import Any, Dict, Literal, get_args, get_origin
 
 from .parameters import Parameter, ParameterType
-from .parameters._base import _strict_parameter_type_from_python_type
+
+
+def _validate_nested_types(annotation):
+    if annotation is Any or annotation is type(None):
+        return
+    origin = get_origin(annotation)
+    if origin is Literal:
+        return
+    if origin is not None:
+        for arg in get_args(annotation):
+            if arg is not Ellipsis:
+                _validate_nested_types(arg)
+    elif isinstance(annotation, type):
+        ParameterType.from_python_type(annotation, strict=True)
+
 
 # Section headers that can follow an "Args:" block and therefore end it. Matched
 # case-sensitively, so a lowercase parameter of the same name still parses.
@@ -139,11 +153,12 @@ def _is_google_args_header(lines: list[str], index: int) -> bool:
 def param_from_python_type(
     py_type, name: str = "", description: str | None = None, required: bool = True
 ) -> Parameter:
+    _validate_nested_types(py_type)
     return Parameter(
         name=name,
         param_type=(
-            _strict_parameter_type_from_python_type(py_type)
-            if isinstance(py_type, type)
+            ParameterType.from_python_type(py_type, strict=True)
+            if isinstance(py_type, type) and py_type is not Any
             else ParameterType.from_python_type(py_type)
         ),
         description=description,

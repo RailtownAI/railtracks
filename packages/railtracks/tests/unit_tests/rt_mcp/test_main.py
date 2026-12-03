@@ -1,10 +1,38 @@
 import concurrent.futures
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from railtracks.rt_mcp.main import MCPAsyncClient, MCPHttpParams, MCPServer, from_mcp
 
 # ============= START MCPHttpParams tests =============
+
+
+@pytest.mark.asyncio
+async def test_setup_skips_invalid_tool_and_keeps_valid_tool():
+    server = object.__new__(MCPServer)
+    server.config = MCPHttpParams(url="http://example.test")
+    server.client_session = None
+    server._loop = None
+    bad = SimpleNamespace(
+        name="bad",
+        description="",
+        inputSchema={"type": "object", "properties": {"x": {"type": "invalid"}}},
+    )
+    good = SimpleNamespace(
+        name="good",
+        description="",
+        inputSchema={"type": "object", "properties": {"x": {"type": "string"}}},
+    )
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.list_tools = AsyncMock(return_value=[bad, good])
+    with (
+        patch("railtracks.rt_mcp.main.MCPAsyncClient", return_value=client),
+        pytest.warns(UserWarning, match="Skipping MCP tool 'bad'"),
+    ):
+        await server._setup()
+    assert [tool.name() for tool in server.tools] == ["good"]
 
 
 def test_mcp_httpparams_defaults():

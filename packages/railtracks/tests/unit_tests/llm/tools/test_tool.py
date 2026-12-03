@@ -6,6 +6,8 @@ This module contains tests for railtracks.llm.tools.tool.Tool.
 
 import warnings
 from decimal import Decimal
+from enum import Enum
+from typing import Any, Optional
 
 import pytest
 from railtracks.llm.tools import Parameter, Tool
@@ -378,6 +380,33 @@ class TestToolNames:
 
 
 class TestToolInferredParameterTypes:
+    @pytest.mark.parametrize("annotation", [Any, Optional[Any], list[Any]])
+    def test_any_annotations_are_accepted(self, annotation):
+        def function(value):
+            return value
+
+        function.__annotations__["value"] = annotation
+        assert Tool.from_function(function).parameters[0].name == "value"
+
+    @pytest.mark.parametrize("annotation", [list[bytes] | None, list[list[bytes]]])
+    def test_nested_unsupported_annotation_reports_context(self, annotation):
+        def function(value):
+            return value
+
+        function.__annotations__["value"] = annotation
+        with pytest.raises(ToolCreationError, match="function.*value.*bytes"):
+            Tool.from_function(function)
+
+    def test_enum_annotation_suggests_literal(self):
+        class Color(str, Enum):
+            RED = "red"
+
+        def function(value: Color):
+            return value
+
+        with pytest.raises(ToolCreationError, match=r"Literal\["):
+            Tool.from_function(function)
+
     @pytest.mark.parametrize(
         "function",
         [
@@ -389,7 +418,7 @@ class TestToolInferredParameterTypes:
         ],
     )
     def test_rejects_unmapped_annotations(self, function):
-        with pytest.raises(ValueError, match="Unmapped Python type"):
+        with pytest.raises(ToolCreationError, match="Unmapped Python type"):
             Tool.from_function(function)
 
     def test_unannotated_parameter_keeps_generic_object_schema(self):

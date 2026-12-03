@@ -22,19 +22,15 @@ class ParameterType(str, Enum):
     NONE = ("null", (type(None), "none"))
 
     @classmethod
-    def from_python_type(cls, py_type: type | str) -> "ParameterType":
+    def from_python_type(
+        cls, py_type: type | str, *, strict: bool = False
+    ) -> "ParameterType":
         for parameter_type in cls:
             if py_type in parameter_type.python_types:
                 return parameter_type
+        if strict:
+            raise ValueError(f"Unmapped Python type: {py_type!r}")
         return cls.OBJECT
-
-
-def _strict_parameter_type_from_python_type(py_type: type | str) -> ParameterType:
-    """Return the schema type for a supported Python type or raise."""
-    for parameter_type in ParameterType:
-        if py_type in parameter_type.python_types:
-            return parameter_type
-    raise ValueError(f"Unmapped Python type: {py_type}")
 
 
 def _normalize_param_type_scalar(
@@ -44,7 +40,7 @@ def _normalize_param_type_scalar(
     if isinstance(param_type, ParameterType):
         return param_type.value
     if isinstance(param_type, type):
-        return _strict_parameter_type_from_python_type(param_type).value
+        return ParameterType.from_python_type(param_type, strict=True).value
     if isinstance(param_type, str):
         if param_type == "none":
             return ParameterType.NONE.value

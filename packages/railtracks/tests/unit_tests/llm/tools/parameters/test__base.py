@@ -4,7 +4,6 @@ import pytest
 from railtracks.llm.tools.parameters._base import (
     Parameter,
     ParameterType,
-    _strict_parameter_type_from_python_type,
 )
 
 
@@ -57,10 +56,10 @@ def test_param_type_from_python_type_unrecognized_type():
 
 
 def test_strict_parameter_type_from_python_type_rejects_unrecognized_type():
-    assert _strict_parameter_type_from_python_type(dict) == ParameterType.OBJECT
+    assert ParameterType.from_python_type(dict, strict=True) == ParameterType.OBJECT
 
     with pytest.raises(ValueError, match="Unmapped Python type"):
-        _strict_parameter_type_from_python_type(bytes)
+        ParameterType.from_python_type(bytes, strict=True)
 
 
 def test_explicit_param_type_strictly_rejects_unrecognized_string():

@@ -289,9 +289,18 @@ class Tool:
                 )
                 handler = next(h for h in handlers if h.can_handle(annotation))
 
-                param_obj = handler.create_parameter(
-                    param.name, annotation, description, required
-                )
+                try:
+                    param_obj = handler.create_parameter(
+                        param.name, annotation, description, required
+                    )
+                except ValueError as e:
+                    raise ToolCreationError(
+                        f"Tool {function_name!r}: invalid annotation for parameter "
+                        f"{param.name!r}: {e!r}",
+                        notes=[
+                            "Use a supported type or describe enum values with Literal[...]."
+                        ],
+                    ) from e
 
                 parameters.append(param_obj)
 
@@ -334,7 +343,7 @@ class Tool:
             required = name in required_fields
             try:
                 param_objs.add(parse_json_schema_to_parameter(name, prop, required))
-            except ValueError as e:
+            except (ValueError, TypeError, KeyError, AttributeError) as e:
                 raise ToolCreationError(
                     f"Tool {tool.name!r}: failed to parse schema for parameter "
                     f"'{name}': {e!r}",

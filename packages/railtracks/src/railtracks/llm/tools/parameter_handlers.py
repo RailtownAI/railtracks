@@ -13,7 +13,6 @@ from .parameters import (
     ParameterType,
     UnionParameter,
 )
-from .parameters._base import _strict_parameter_type_from_python_type
 from .schema_parser import parse_model_properties
 
 
@@ -279,12 +278,14 @@ class DefaultParameterHandler(ParameterHandler):
         if isinstance(param_annotation, Parameter):
             return param_annotation  # pass-through if already a Parameter
 
-        if param_annotation is inspect.Parameter.empty or not isinstance(
-            param_annotation, type
+        if (
+            param_annotation is Any
+            or param_annotation is inspect.Parameter.empty
+            or not isinstance(param_annotation, type)
         ):
             param_type = ParameterType.OBJECT
         else:
-            param_type = _strict_parameter_type_from_python_type(param_annotation)
+            param_type = ParameterType.from_python_type(param_annotation, strict=True)
         return Parameter(
             name=param_name,
             param_type=param_type,
