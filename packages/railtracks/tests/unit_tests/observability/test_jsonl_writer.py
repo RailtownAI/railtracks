@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import railtracks as rt
+from railtracks import deferred
 from railtracks.observability import (
     EVENTS_DIR_ENV,
     SCOPE_RETRIEVAL,
@@ -264,7 +265,7 @@ def test_a_late_event_after_completion_appends_to_the_same_file(tmp_path: Path):
     ]
 
 
-@pytest.mark.parametrize("closing_event", ["deferred.completed", "deferred.failed"])
+@pytest.mark.parametrize("closing_event", ["deferred.completed", "deferred.failure"])
 def test_late_deferred_events_append_to_the_same_file_and_leave_no_handle(
     tmp_path: Path, closing_event: str
 ):
@@ -322,7 +323,7 @@ def test_real_runs_that_defer_leave_no_file_handles_behind(tmp_path: Path):
     for _ in range(50):
         flow.invoke("q")
 
-    assert flow.drain(30) is True
+    assert deferred.drain(30) is True
     assert writer._files == {}
     for path in tmp_path.glob("*.jsonl"):
         types = [

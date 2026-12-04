@@ -34,10 +34,10 @@ class DeferredCompleted(DeferredEventBase):
 
 
 @dataclass(kw_only=True)
-class DeferredFailed(DeferredEventBase, FailureMixin):
+class DeferredFailure(DeferredEventBase, FailureMixin):
     """A deferred job raised. The exception is recorded here, never raised into the caller."""
 
     duration_seconds: float
 
     def event_type(self) -> str:
-        return "deferred.failed"
+        return "deferred.failure"

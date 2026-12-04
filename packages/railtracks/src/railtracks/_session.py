@@ -185,7 +185,7 @@ class Session:
             self._finalize()
         finally:
             # After the session is fully closed, and even if closing it raised
-            deferred._release(self._identifier, self.flow_id)
+            deferred._release(self._identifier)
 
     def _finalize(self):
         if self.executor_config.save_state:

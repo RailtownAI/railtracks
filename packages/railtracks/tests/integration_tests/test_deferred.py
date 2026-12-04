@@ -1,4 +1,4 @@
-"""``rt.defer`` and ``Flow.drain`` through real flows: jobs run after the run closes."""
+"""``rt.defer`` through real flows: jobs run after the run closes."""
 
 import asyncio
 import logging
@@ -9,9 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import railtracks as rt
 from railtracks import _session, deferred
+from railtracks.cli.viz_api import queries
 from railtracks.exceptions import ContextError
 from railtracks.observability import Event, configure, configure_writers
 from railtracks.observability.node_internals import NodeInternalsCollector
+from railtracks.observability.writers.jsonl import JsonlWriter
 
 
 class _Collecting:
@@ -39,11 +41,8 @@ def writer():
 @pytest.fixture(autouse=True)
 def _state_is_empty_afterwards():
     yield
-    deadline = time.time() + 10
-    while (deferred._pending or deferred._queued) and time.time() < deadline:
-        time.sleep(0.01)
+    assert deferred.drain(10) is True
     assert deferred._queued == {}
-    assert deferred._pending == {}
 
 
 def _deferred_types(writer, session_id):
@@ -92,7 +91,7 @@ def test_invoke_returns_before_a_slow_job_and_drain_waits(writer):
     assert time.perf_counter() - start < 1.0, "the caller must not wait for the job"
     assert not done.is_set()
 
-    assert flow.drain(timeout=10) is True
+    assert deferred.drain(timeout=10) is True
     assert done.is_set()
     assert _deferred_types(writer, conn.session_id) == [
         "deferred.started",
@@ -110,7 +109,7 @@ def test_a_job_starts_only_after_the_run_body_finished():
 
     flow = _make_flow("order", body)
     flow.invoke("q")
-    flow.drain(10)
+    deferred.drain(10)
 
     assert order == ["run-end", "job"]
 
@@ -133,7 +132,7 @@ def test_a_job_still_runs_when_the_run_fails():
     flow = rt.Flow("failing", entry_point=failing)
     with pytest.raises(ValueError):
         flow.invoke("q")
-    flow.drain(10)
+    deferred.drain(10)
 
     assert hit == ["ran"]
 
@@ -147,7 +146,7 @@ def test_ainvoke_answers_before_the_job_and_drain_runs_off_the_loop():
     async def main():
         assert await flow.ainvoke("q") == "42"
         assert hit == []
-        assert await asyncio.to_thread(flow.drain, 10)
+        assert await asyncio.to_thread(deferred.drain, 10)
 
     asyncio.run(main())
     assert hit == [1]
@@ -161,12 +160,12 @@ def test_a_failing_job_is_reported_and_the_caller_is_unaffected(writer, caplog):
     conn = flow.connect()
     with caplog.at_level(logging.WARNING):
         assert conn.invoke("q") == "42"
-        assert flow.drain(10) is True
+        assert deferred.drain(10) is True
 
     failed = [
         e
         for e in writer.events
-        if e.scope_id == conn.session_id and e.event_type == "deferred.failed"
+        if e.scope_id == conn.session_id and e.event_type == "deferred.failure"
     ]
     assert len(failed) == 1
     assert failed[0].payload["exception_name"] == "RuntimeError"
@@ -193,7 +192,7 @@ def test_a_deferred_job_cannot_revive_or_leak_the_closed_session(writer):
     )
     conn = flow.connect()
     conn.invoke("q")
-    flow.drain(10)
+    deferred.drain(10)
 
     assert results == ["LATE"], "a deferred job can run a whole new flow"
     assert not conn.session.publisher.is_running()
@@ -221,7 +220,7 @@ def test_a_deferred_job_cannot_see_rt_context():
 
     flow = _make_flow("ctx", body)
     flow.invoke("q")
-    flow.drain(10)
+    deferred.drain(10)
 
     assert seen == ["no-context"]
 
@@ -235,7 +234,7 @@ def test_passing_a_context_value_as_an_argument_works():
 
     flow = _make_flow("ctx-arg", body)
     flow.invoke("q")
-    flow.drain(10)
+    deferred.drain(10)
 
     assert seen == ["alice"]
 
@@ -245,33 +244,27 @@ def test_defer_inside_a_deferred_job_fails_clearly_instead_of_hanging(writer):
     conn = flow.connect()
     conn.invoke("q")
 
-    assert flow.drain(10) is True
-    assert _deferred_types(writer, conn.session_id)[-1] == "deferred.failed"
+    assert deferred.drain(10) is True
+    assert _deferred_types(writer, conn.session_id)[-1] == "deferred.failure"
     failed = writer.events[-1].payload
     assert failed["exception_name"] == "ContextError"
 
 
 def test_drain_inside_a_deferred_job_is_refused(writer):
-    holder = {}
-
-    def body(q):
-        rt.defer(lambda: holder["flow"].drain(1))
-
-    flow = _make_flow("self-drain", body)
-    holder["flow"] = flow
+    flow = _make_flow("self-drain", lambda q: rt.defer(lambda: deferred.drain(1)))
     conn = flow.connect()
     conn.invoke("q")
 
-    assert flow.drain(10) is True
-    assert _deferred_types(writer, conn.session_id)[-1] == "deferred.failed"
+    assert deferred.drain(10) is True
+    assert _deferred_types(writer, conn.session_id)[-1] == "deferred.failure"
 
 
-def test_drain_on_a_flow_that_never_deferred_returns_true():
+def test_drain_with_nothing_deferred_returns_true():
     flow = _make_flow("quiet", lambda q: None)
     flow.invoke("q")
 
-    assert flow.drain() is True
-    assert flow.drain(timeout=0.01) is True
+    assert deferred.drain() is True
+    assert deferred.drain(timeout=0.01) is True
 
 
 def test_defer_from_a_tool_called_by_an_agent(mock_llm):
@@ -298,7 +291,7 @@ def test_defer_from_a_tool_called_by_an_agent(mock_llm):
     flow = rt.Flow("agent-tool", agent)
     flow.invoke(user_input="go")
 
-    assert flow.drain(10) is True
+    assert deferred.drain(10) is True
     assert hit == ["k"]
 
 
@@ -323,7 +316,7 @@ def test_defer_from_a_node_middleware():
 
     flow = rt.Flow("mw", entry_point=entry)
     assert flow.invoke("q") == "42"
-    assert flow.drain(10) is True
+    assert deferred.drain(10) is True
 
     assert hit == ["from-middleware"]
 
@@ -343,7 +336,7 @@ def test_many_deferrals_in_one_run_all_run():
     flow = _make_flow("many", body)
     flow.invoke("q")
 
-    assert flow.drain(30) is True
+    assert deferred.drain(30) is True
     assert sorted(hit) == list(range(100))
 
 
@@ -360,7 +353,7 @@ def test_many_concurrent_runs_all_run():
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(flow.invoke, [str(i) for i in range(40)]))
 
-    assert flow.drain(30) is True
+    assert deferred.drain(30) is True
     assert sorted(hit) == sorted(str(i) for i in range(40))
 
 
@@ -403,7 +396,7 @@ def test_defer_from_an_async_node():
 
     flow = rt.Flow("async-node", entry_point=entry)
     assert flow.invoke("q") == "42"
-    assert flow.drain(10) is True
+    assert deferred.drain(10) is True
 
     assert hit == ["async-node"]
 
@@ -436,7 +429,7 @@ def test_defer_from_a_tool_called_by_another_node_with_rt_call():
 
     flow = rt.Flow("called", entry_point=outer)
     assert flow.invoke("abc") == "ABC"
-    assert flow.drain(10) is True
+    assert deferred.drain(10) is True
 
     assert hit == ["abc"]
 
@@ -463,7 +456,7 @@ def test_defer_from_payload_callback_runs_after_the_run_closes():
     )
     conn = flow.connect()
     assert conn.invoke("q") == "42"
-    assert flow.drain(10) is True
+    assert deferred.drain(10) is True
 
     assert hit == [conn.session_id]
 
@@ -501,4 +494,87 @@ def test_defer_from_a_task_that_outlives_the_run_is_rejected():
 
     assert len(outcome) == 1
     assert "after its run finished" in str(outcome[0])
+    assert "no run in progress" not in str(outcome[0])
     assert deferred._queued == {}
+
+
+def test_a_failed_job_shows_up_as_a_failure_in_the_viz_query_layer(tmp_path):
+    def broken():
+        raise RuntimeError("heal failed")
+
+    writer = JsonlWriter(tmp_path)
+    configure_writers([writer])
+    flow = _make_flow("viz", lambda q: rt.defer(broken))
+    conn = flow.connect()
+    try:
+        assert conn.invoke("q") == "42"
+        assert deferred.drain(10) is True
+
+        query = queries.get_query(tmp_path)
+        assert query is not None
+        rows = queries.list_event_rows(
+            query.con, limit=100, offset=0, session_id=conn.session_id
+        )
+        failures = queries.list_event_rows(
+            query.con,
+            limit=100,
+            offset=0,
+            session_id=conn.session_id,
+            failures_only=True,
+        )
+    finally:
+        queries.close_query()
+        configure.reset_for_tests()
+
+    by_type = {row["event_type"]: row for row in rows}
+    assert by_type["deferred.failure"]["is_failure"] is True
+    assert by_type["deferred.started"]["is_failure"] is False
+    assert [row["event_type"] for row in failures] == ["deferred.failure"]
+
+
+def test_defer_in_a_session_before_any_run_says_no_run_is_in_progress():
+    with rt.Session():
+        with pytest.raises(ContextError, match="no run in progress") as raised:
+            rt.defer(print, "x")
+
+    assert "after its run finished" not in str(raised.value)
+    assert deferred._queued == {}
+
+
+def test_defer_outside_any_session_keeps_the_context_error():
+    with pytest.raises(ContextError, match="Context is not available"):
+        rt.defer(print, "x")
+
+
+def test_a_full_queue_drops_jobs_without_blocking_or_failing_the_run(
+    writer, monkeypatch
+):
+    monkeypatch.setenv(deferred.MAX_WORKERS_ENV, "1")
+    monkeypatch.setenv(deferred.MAX_PENDING_ENV, "1")
+    deferred._reset()
+    release = threading.Event()
+    ran = []
+
+    def body(q):
+        rt.defer(release.wait, 30)
+        rt.defer(ran.append, "dropped")
+
+    flow = _make_flow("full", body)
+    conn = flow.connect()
+    try:
+        start = time.perf_counter()
+        assert conn.invoke("q") == "42"
+        assert time.perf_counter() - start < 5
+    finally:
+        release.set()
+        assert deferred.drain(10) is True
+        deferred._reset()
+
+    assert ran == []
+    failures = [
+        e
+        for e in writer.events
+        if e.scope_id == conn.session_id and e.event_type == "deferred.failure"
+    ]
+    assert [e.payload["exception_name"] for e in failures] == ["DeferredQueueFull"]
+    assert deferred.MAX_PENDING_ENV in failures[0].payload["exception_message"]

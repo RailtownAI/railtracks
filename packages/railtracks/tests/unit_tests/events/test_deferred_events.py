@@ -4,7 +4,7 @@ import pytest
 from railtracks.events._base import NoSpatialParent
 from railtracks.events.deferred import (
     DeferredCompleted,
-    DeferredFailed,
+    DeferredFailure,
     DeferredStarted,
 )
 from railtracks.events.registry import payload_columns
@@ -20,8 +20,8 @@ def _completed() -> DeferredCompleted:
     )
 
 
-def _failed() -> DeferredFailed:
-    return DeferredFailed(
+def _failed() -> DeferredFailure:
+    return DeferredFailure(
         session_id="sess-1",
         deferred_id="d-1",
         name="job",
@@ -36,7 +36,7 @@ def _failed() -> DeferredFailed:
     [
         (_started, "deferred.started"),
         (_completed, "deferred.completed"),
-        (_failed, "deferred.failed"),
+        (_failed, "deferred.failure"),
     ],
 )
 def test_event_type_strings(make, event_type):

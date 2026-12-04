@@ -10,11 +10,11 @@ Some work does not belong in the answer's critical path: refreshing a cache, wri
 
 `rt.defer(fn, *args, **kwargs)` can be called from a node, a tool, or middleware while a run is active. The job starts once the run has finished, whether it succeeded or failed.
 
-`flow.drain(timeout=None)` waits for the deferred work of that flow's finished runs and returns `True` once none is left, or `False` if the timeout expired first. You rarely need it: it exists for scripts and tests that want the result of a job before moving on.
+A job's name in its events and logs is the function's qualified name. Arguments are never part of it, so a secret passed as an argument, including through `functools.partial`, is not leaked into the record.
 
 ## Async Jobs
 
-`rt.defer` accepts sync and async callables. A coroutine function is run to completion on its own event loop, separate from the one `ainvoke` ran on. `drain` blocks, so call it with `asyncio.to_thread` from async code.
+`rt.defer` accepts sync and async callables. A coroutine function is run to completion on its own event loop, separate from the one `ainvoke` ran on.
 
 ```python
 --8<-- "docs/scripts/deferred_work.py:defer_async"
@@ -30,18 +30,33 @@ A deferred job runs without the run's context, because the run has already close
 
 ## When a Job Fails
 
-An exception in a job is never raised into the caller and never stops other jobs. It is logged as a warning and recorded as a `deferred.failed` event with the exception name and message. Jobs that succeed record `deferred.started` and `deferred.completed`, with the duration. These events are written to the session the job was deferred from, next to the rest of that run's events.
+An exception in a job is never raised into the caller and never stops other jobs. It is logged as a warning and recorded as a `deferred.failure` event with the exception name and message, so it appears in the visualizer's Failures view. A job that is cancelled, or that calls `sys.exit()`, is recorded the same way rather than vanishing. Jobs that succeed record `deferred.started` and `deferred.completed`, with the duration. These events are written to the session the job was deferred from, next to the rest of that run's events.
 
 Jobs are not retried. A job that needs to retry should do so itself.
 
+## Configuration
+
+Deferred jobs share one pool for the whole process, so it is configured with environment variables, read once when the first job is released.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RAILTRACKS_DEFERRED_MAX_WORKERS` | `4` | How many jobs run at once. An integer of at least 1. |
+| `RAILTRACKS_DEFERRED_MAX_PENDING` | `1000` | How many released jobs may be waiting or running. An integer of at least 1. |
+| `RAILTRACKS_DEFERRED_EXIT_TIMEOUT` | `30` | Seconds to wait for unfinished jobs when the process exits. A number of at least 0, where `0` does not wait. |
+
+A value that is not valid is ignored with a warning and the default is used.
+
+## Full Queue
+
+When `RAILTRACKS_DEFERRED_MAX_PENDING` jobs are already waiting or running, a job that is released is dropped: it is never run, a warning is logged, and a `deferred.failure` event named `DeferredQueueFull` is recorded. The run is never blocked or failed by it.
+
 ## Process Exit
 
-Jobs that are still pending when the process exits are finished first, so a short script that never calls `drain` does not lose its deferred work. Calling `drain` is only about ordering, not about whether the job runs.
+Jobs that are still pending when the process exits are given up to `RAILTRACKS_DEFERRED_EXIT_TIMEOUT` seconds to finish, so a short script does not lose its deferred work. A job still running after that is abandoned and a warning logged with the number of jobs left, so a hung job cannot keep the process from exiting. Raise the timeout if your jobs are slow.
 
 ## Limits
 
-* `rt.defer` must be called while the run is in progress. Outside a run, or from a task that outlives the run, it raises a `ContextError`, and a non-callable raises a `TypeError`.
+* `rt.defer` must be called while the run is in progress. Outside a run, before a run has started inside a `rt.Session`, or from a task that outlives the run, it raises a `ContextError`, and a non-callable raises a `TypeError`.
 * A job cannot call `rt.defer` itself, since it has no run. It can invoke a flow, and that flow's own runs can defer in turn.
-* `flow.drain` raises a `RuntimeError` when called from inside a deferred job, since the job would be waiting for itself.
-* `drain` waits only for the flow it is called on, and only for runs that have finished. Work deferred by a run that is still in progress has not been released yet.
-* Jobs share a small pool of worker threads, so many slow jobs run a few at a time rather than all at once.
+* Jobs are run by a fixed number of worker threads, so many slow jobs run a few at a time rather than all at once.
+* Work deferred by a run that is still in progress has not been released yet, and a job that was dropped, abandoned at exit, or interrupted along with the process is not retried or persisted.

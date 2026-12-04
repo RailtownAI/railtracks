@@ -22,7 +22,6 @@ def answer(user_id: str) -> str:
 
 flow = rt.Flow("deferred-flow", entry_point=answer)
 print(flow.invoke("u-1"))  # returns without waiting for refresh_cache
-flow.drain(timeout=10)  # optional: wait for it, in a script or a test
 # --8<-- [end: defer_basics]
 
 
@@ -52,7 +51,6 @@ def answer_and_notify(user_id: str) -> str:
 async def main() -> None:
     notify_flow = rt.Flow("notify-flow", entry_point=answer_and_notify)
     print(await notify_flow.ainvoke("u-2"))
-    await asyncio.to_thread(notify_flow.drain, 10)  # drain blocks, so keep it off the loop
 
 
 asyncio.run(main())
@@ -81,5 +79,4 @@ def act(action: str) -> str:
 
 audit_flow = rt.Flow("audit-flow", entry_point=act, context={"user": "alice"})
 audit_flow.invoke("deploy")
-audit_flow.drain(timeout=10)
 # --8<-- [end: defer_context]

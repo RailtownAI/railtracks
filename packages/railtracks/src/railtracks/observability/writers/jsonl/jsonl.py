@@ -12,9 +12,9 @@ from ._media import MediaStore, save_media_max_bytes
 from ._serialize import RTObserverEncoder
 
 # The last event a session file expects: ``session.completed`` closes the run, and a deferred
-# job's ``deferred.completed`` / ``deferred.failed`` can arrive after it.
+# job's ``deferred.completed`` / ``deferred.failure`` can arrive after it.
 _FILE_CLOSING_EVENTS = frozenset(
-    {"session.completed", "deferred.completed", "deferred.failed"}
+    {"session.completed", "deferred.completed", "deferred.failure"}
 )
 
 

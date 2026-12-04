@@ -79,7 +79,7 @@ A connection handles one invocation at a time and raises if you start a second w
     A connection can be invoked repeatedly. Its accessors always describe the **most recent** invocation.
 
 ## Deferred Work
-Work that should not delay the answer, such as a cache refresh or an audit write, can be handed to `rt.defer` from inside a node and runs after the flow returns. `flow.drain()` waits for it when you need to. See [Deferred Work](../advanced/deferred_work.md).
+Work that should not delay the answer, such as a cache refresh or an audit write, can be handed to `rt.defer` from inside a node and runs after the flow returns. See [Deferred Work](../advanced/deferred_work.md).
 
 <!-- 
 ### Reaching Further
