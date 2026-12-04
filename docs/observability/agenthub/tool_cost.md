@@ -24,15 +24,20 @@ while it is missing the tool part of the bill.
 
 ## Current workaround
 
-Track spend next to the call that incurs it, and add it to your own accounting:
+Track spend in the run's context inside the tool, and read the total from the
+connection after the run:
 
 ```python title="Track tool spend yourself"
 --8<-- "docs/scripts/documentation/tool_cost.py:tool_cost"
 ```
 
-This keeps the number with the tool, but the visualizer will not include it in
-its node or session totals. Do not treat the visualizer total as the full cost
-of a run that calls paid tools.
+`rt.context` is scoped to one invocation, so concurrent runs do not share the
+number and a second run starts from zero. See
+[Context](../../documentation/advanced/context.md) for the rest of the API.
+
+The visualizer still does not include this number in its node or session totals,
+so do not treat the visualizer total as the full cost of a run that calls paid
+tools.
 
 ## Reporting API
 
