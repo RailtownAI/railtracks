@@ -134,6 +134,7 @@ nav:
                   - To Do Tool: documentation/agent_design/tools/prebuilt/todos.md
                   - Key-Value Memory Tool: documentation/agent_design/tools/prebuilt/key_value_memory.md
                   - Web Search Tool: documentation/agent_design/tools/prebuilt/websearch.md
+                  - System Tool: documentation/agent_design/tools/prebuilt/system.md
               - Function Tools: documentation/agent_design/tools/function_tools.md
               - Agents as Tools: documentation/agent_design/tools/agents_as_tools.md
               - MCP: documentation/agent_design/tools/mcp.md
