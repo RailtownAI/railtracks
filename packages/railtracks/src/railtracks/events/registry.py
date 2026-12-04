@@ -89,6 +89,14 @@ NAMESPACE_COLUMNS: dict[str, dict[str, ColumnSpec]] = {
         "keys": JSON,
         "values": JSON,
     },
+    "deferred": {
+        **_CREATION,
+        "session_id": STRING,
+        "deferred_id": STRING,
+        "name": STRING,
+        "duration_seconds": FLOAT,
+        **_FAILURE,
+    },
     "llm": {
         **_PARENT_EVENT,
         "llm_id": STRING,

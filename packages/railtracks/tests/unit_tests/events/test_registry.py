@@ -15,6 +15,7 @@ from dataclasses import fields
 from railtracks.events import (  # noqa: F401
     context,
     decision,
+    deferred,
     llm,
     middleware,
     node,
@@ -52,6 +53,7 @@ class TestNamespaces:
         assert namespaces() == [
             "context",
             "decision",
+            "deferred",
             "llm",
             "middleware",
             "node",

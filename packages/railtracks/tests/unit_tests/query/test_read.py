@@ -13,6 +13,7 @@ class TestListNamespaces:
         assert list_namespaces() == [
             "context",
             "decision",
+            "deferred",
             "llm",
             "middleware",
             "node",

@@ -163,6 +163,7 @@ nav:
           - Message History: documentation/invocation/message_history.md
       - Advanced:
           - Context: documentation/advanced/context.md
+          - Deferred Work: documentation/advanced/deferred_work.md
 
   - AI Coding:
       - Claude Code Plugin: documentation/getting_started/claude_code_plugin.md
