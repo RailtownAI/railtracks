@@ -158,13 +158,15 @@ class InMemoryBackend:
             )
 
     async def _flush(self) -> None:
-        """Persist current state to snapshot_path. Must be called while holding _lock.
+        """Persist current state to snapshot_path.
 
-        The JSON encode runs on the event loop (snapshot is consistent with the
-        in-memory state held by the lock); the disk write is offloaded to a
-        thread so the event loop is not blocked on I/O. The lock is held across
-        the await — other operations on this backend serialize behind it, but
-        other coroutines on the loop continue to run.
+        Must be called while holding the loop-bound lock from
+        ``_lock_for_running_loop()``. The JSON encode runs on the event loop
+        (snapshot is consistent with the in-memory state held by the lock); the
+        disk write is offloaded to a thread so the event loop is not blocked on
+        I/O. The lock is held across the await -- other operations on this
+        backend serialize behind it, but other coroutines on the loop continue
+        to run.
         """
         if self._snapshot_path is None:
             return

@@ -71,11 +71,13 @@ class InMemoryKeyValueStore:
             await self._flush()
 
     async def _flush(self) -> None:
-        """Persist current state to ``snapshot_path``. Must hold ``_lock``.
+        """Persist current state to ``snapshot_path``.
 
-        The JSON encode runs on the event loop (the snapshot is consistent with
-        the in-memory state held by the lock); the disk write is offloaded to a
-        thread so the event loop is not blocked on I/O.
+        Must be called while holding the loop-bound lock from
+        ``_lock_for_running_loop()``. The JSON encode runs on the event loop (the
+        snapshot is consistent with the in-memory state held by the lock); the
+        disk write is offloaded to a thread so the event loop is not blocked on
+        I/O.
         """
         if self._snapshot_path is None:
             return
