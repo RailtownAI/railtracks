@@ -11,12 +11,18 @@ from railtracks.events.registry import payload_columns
 
 
 def _started() -> DeferredStarted:
-    return DeferredStarted(session_id="sess-1", deferred_id="d-1", name="job")
+    return DeferredStarted(
+        session_id="sess-1", deferred_id="d-1", name="job", node_id="node-1"
+    )
 
 
 def _completed() -> DeferredCompleted:
     return DeferredCompleted(
-        session_id="sess-1", deferred_id="d-1", name="job", duration_seconds=0.5
+        session_id="sess-1",
+        deferred_id="d-1",
+        name="job",
+        node_id="node-1",
+        duration_seconds=0.5,
     )
 
 
@@ -25,6 +31,7 @@ def _failed() -> DeferredFailure:
         session_id="sess-1",
         deferred_id="d-1",
         name="job",
+        node_id="node-1",
         exception_name="ValueError",
         exception_message="kaboom",
         duration_seconds=0.5,
@@ -61,7 +68,14 @@ def _encoded(ev):
 
 def test_encode_carries_every_payload_key():
     started = _encoded(_started())
-    assert {"session_id", "deferred_id", "name", "timestamp"} <= started.keys()
+    assert {
+        "session_id",
+        "deferred_id",
+        "name",
+        "node_id",
+        "timestamp",
+    } <= started.keys()
+    assert started["node_id"] == "node-1"
     assert "duration_seconds" not in started
 
     assert _encoded(_completed())["duration_seconds"] == 0.5
@@ -77,8 +91,19 @@ def test_registry_exposes_the_deferred_columns():
     assert {
         "deferred_id",
         "name",
+        "node_id",
         "duration_seconds",
         "exception_name",
         "exception_message",
         "session_id",
     } <= cols.keys()
+
+
+def test_node_id_is_none_when_deferred_outside_a_node():
+    # e.g. from a payload_callback, which runs after the run's nodes have finished
+    ev = DeferredStarted(
+        session_id="sess-1", deferred_id="d-1", name="job", node_id=None
+    )
+    ev.resolve_relationships(None)
+    ev.verify()
+    assert ev.encode()["node_id"] is None

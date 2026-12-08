@@ -32,6 +32,7 @@ from collections.abc import Awaitable, Callable
 from typing import ParamSpec, TypeVar
 
 from railtracks.context.central import (
+    get_parent_id,
     get_session_id,
     is_context_active,
     safe_get_runner_context,
@@ -60,8 +61,12 @@ _DEFAULT_MAX_WORKERS = 4
 _DEFAULT_MAX_PENDING = 1000
 _DEFAULT_EXIT_TIMEOUT = 30.0
 
-_Job = tuple[Callable[..., object], tuple[object, ...], dict[str, object]]
-_Item = tuple[Callable[..., object], tuple[object, ...], dict[str, object], str]
+# fn, args, kwargs, id of the node that deferred it
+_Job = tuple[Callable[..., object], tuple[object, ...], dict[str, object], str | None]
+# fn, args, kwargs, id of the node that deferred it, session id
+_Item = tuple[
+    Callable[..., object], tuple[object, ...], dict[str, object], str | None, str
+]
 
 _lock = threading.Lock()
 _pool: _Pool | None = None
@@ -116,10 +121,12 @@ class _Pool:
 
     def _work(self) -> None:
         while (item := self._items.get()) is not None:
-            fn, args, kwargs, session_id = item
+            fn, args, kwargs, node_id, session_id = item
             try:
                 # A fresh empty context: the job must not inherit, and so revive, the closed run.
-                contextvars.Context().run(_run_job, fn, args, kwargs, session_id)
+                contextvars.Context().run(
+                    _run_job, fn, args, kwargs, node_id, session_id
+                )
             except (KeyboardInterrupt, SystemExit):
                 pass  # already recorded by _run_job; a worker thread must outlive a job that exits
             finally:
@@ -157,7 +164,9 @@ def defer(fn: Callable[_P, object], /, *args: _P.args, **kwargs: _P.kwargs) -> N
         session_id = get_session_id()
         if session_id is None or not is_context_active():
             raise _inactive_run_error()
-        _queued.setdefault(session_id, []).append((fn, args, kwargs))
+        # The caller's node, read now: the job runs later without the run's context.
+        node_id = get_parent_id()
+        _queued.setdefault(session_id, []).append((fn, args, kwargs, node_id))
 
 
 def _inactive_run_error() -> ContextError:
@@ -211,12 +220,14 @@ def _release(session_id: str) -> None:
     if not jobs:
         return
     pool = _get_pool()
-    for fn, args, kwargs in jobs:
-        if not pool.submit((fn, args, kwargs, session_id)):
-            _reject_full(pool, fn, session_id)
+    for fn, args, kwargs, node_id in jobs:
+        if not pool.submit((fn, args, kwargs, node_id, session_id)):
+            _reject_full(pool, fn, node_id, session_id)
 
 
-def _reject_full(pool: _Pool, fn: Callable[..., object], session_id: str) -> None:
+def _reject_full(
+    pool: _Pool, fn: Callable[..., object], node_id: str | None, session_id: str
+) -> None:
     name = _name_of(fn)
     message = (
         f"The deferred queue is full: {pool.max_pending} jobs are unfinished, "
@@ -228,6 +239,7 @@ def _reject_full(pool: _Pool, fn: Callable[..., object], session_id: str) -> Non
             session_id=session_id,
             deferred_id=str(uuid.uuid4()),
             name=name,
+            node_id=node_id,
             exception_name="DeferredQueueFull",
             exception_message=message,
             duration_seconds=0.0,
@@ -319,12 +331,17 @@ def _run_job(
     fn: Callable[..., object],
     args: tuple[object, ...],
     kwargs: dict[str, object],
+    node_id: str | None,
     session_id: str,
 ) -> None:
     deferred_id = str(uuid.uuid4())
     name = _name_of(fn)
     _in_job.set(True)
-    _publish(DeferredStarted(session_id=session_id, deferred_id=deferred_id, name=name))
+    _publish(
+        DeferredStarted(
+            session_id=session_id, deferred_id=deferred_id, name=name, node_id=node_id
+        )
+    )
     start = time.perf_counter()
     try:
         result = fn(*args, **kwargs)
@@ -337,6 +354,7 @@ def _run_job(
                 session_id=session_id,
                 deferred_id=deferred_id,
                 name=name,
+                node_id=node_id,
                 exception_name=type(e).__name__,
                 exception_message=format_error(e),
                 duration_seconds=time.perf_counter() - start,
@@ -350,6 +368,7 @@ def _run_job(
             session_id=session_id,
             deferred_id=deferred_id,
             name=name,
+            node_id=node_id,
             duration_seconds=time.perf_counter() - start,
         )
     )

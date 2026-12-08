@@ -94,6 +94,7 @@ NAMESPACE_COLUMNS: dict[str, dict[str, ColumnSpec]] = {
         "session_id": STRING,
         "deferred_id": STRING,
         "name": STRING,
+        "node_id": STRING,
         "duration_seconds": FLOAT,
         **_FAILURE,
     },

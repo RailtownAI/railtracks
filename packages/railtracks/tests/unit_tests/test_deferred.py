@@ -54,9 +54,10 @@ def _no_leftover_state():
 
 @pytest.fixture
 def in_session(monkeypatch):
-    """Pretend a run with session id ``sess`` is active."""
+    """Pretend a run with session id ``sess`` is active, called from node ``node-1``."""
     monkeypatch.setattr(deferred, "get_session_id", lambda: "sess")
     monkeypatch.setattr(deferred, "is_context_active", lambda: True)
+    monkeypatch.setattr(deferred, "get_parent_id", lambda: "node-1")
 
 
 def _types(writer, session_id="sess"):
@@ -121,6 +122,40 @@ def test_a_completed_job_emits_started_then_completed(in_session, writer):
     assert completed.scope_type == "session"
     assert completed.payload["duration_seconds"] >= 0
     assert completed.payload["deferred_id"] == writer.events[-2].payload["deferred_id"]
+
+
+def test_every_event_carries_the_node_that_deferred_the_job(in_session, writer):
+    def broken():
+        raise RuntimeError("boom")
+
+    deferred.defer(lambda: None)
+    deferred.defer(broken)
+    deferred._release("sess")
+    deferred.drain(timeout=5)
+
+    assert len(writer.events) == 4
+    assert {e.payload["node_id"] for e in writer.events} == {"node-1"}
+
+
+def test_the_node_id_is_read_when_deferring_not_when_the_job_runs(
+    in_session, writer, monkeypatch
+):
+    deferred.defer(lambda: None)
+    monkeypatch.setattr(deferred, "get_parent_id", lambda: "a-later-node")
+    deferred._release("sess")
+    deferred.drain(timeout=5)
+
+    assert {e.payload["node_id"] for e in writer.events} == {"node-1"}
+
+
+def test_a_failure_to_read_the_node_id_queues_nothing(in_session, monkeypatch):
+    def no_scope():
+        raise ContextError(message="no scope")
+
+    monkeypatch.setattr(deferred, "get_parent_id", no_scope)
+    with pytest.raises(ContextError):
+        deferred.defer(print)
+    assert deferred._queued == {}
 
 
 def test_a_failing_job_is_reported_and_logged_not_raised(in_session, writer, caplog):
@@ -217,6 +252,7 @@ def test_defer_from_many_threads_loses_nothing(monkeypatch):
     current = threading.local()
     monkeypatch.setattr(deferred, "get_session_id", lambda: current.sid)
     monkeypatch.setattr(deferred, "is_context_active", lambda: True)
+    monkeypatch.setattr(deferred, "get_parent_id", lambda: None)
     counter = []
     lock = threading.Lock()
 
@@ -301,6 +337,7 @@ def test_defer_racing_the_end_of_a_session_never_strands_a_job(monkeypatch):
     open_.set()
     monkeypatch.setattr(deferred, "get_session_id", lambda: "sess")
     monkeypatch.setattr(deferred, "is_context_active", open_.is_set)
+    monkeypatch.setattr(deferred, "get_parent_id", lambda: None)
     ran, accepted, rejected = [], [], []
 
     def caller():
@@ -452,6 +489,8 @@ def test_a_full_queue_drops_the_job_and_reports_it(
     message = dropped[0].payload["exception_message"]
     assert "2" in message and deferred.MAX_PENDING_ENV in message
     assert dropped[0].scope_id == "sess"
+    # a dropped job never gets a deferred.started, so its failure must name the node itself
+    assert {e.payload["node_id"] for e in dropped} == {"node-1"}
     assert deferred.MAX_PENDING_ENV in caplog.text
 
     release.set()

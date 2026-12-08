@@ -578,3 +578,132 @@ def test_a_full_queue_drops_jobs_without_blocking_or_failing_the_run(
     ]
     assert [e.payload["exception_name"] for e in failures] == ["DeferredQueueFull"]
     assert deferred.MAX_PENDING_ENV in failures[0].payload["exception_message"]
+
+
+def _node_ids_by_name(conn) -> dict[str, str]:
+    forest = conn.session.info.node_forest
+    return {forest.get_node_type(i).name(): i for i in forest.heap()}
+
+
+def _deferred_node_ids(writer, session_id) -> list[str | None]:
+    return [
+        e.payload["node_id"]
+        for e in writer.events
+        if e.scope_id == session_id and e.event_type.startswith("deferred.")
+    ]
+
+
+def test_deferred_events_name_the_node_that_deferred_them(writer):
+    def broken():
+        raise RuntimeError("boom")
+
+    flow = _make_flow("traced", lambda q: (rt.defer(print, ""), rt.defer(broken)))
+    conn = flow.connect()
+    conn.invoke("q")
+    assert deferred.drain(10) is True
+
+    (entry_id,) = _node_ids_by_name(conn).values()
+    assert _deferred_node_ids(writer, conn.session_id) == [entry_id] * 4
+
+
+def test_each_job_is_traced_to_its_own_node_not_its_caller(writer):
+    @rt.function_node
+    def inner(x: str) -> str:
+        """Defer from a node that another node calls.
+
+        Args:
+            x: input.
+        Returns:
+            output.
+        """
+        rt.defer(print, "inner")
+        return x
+
+    @rt.function_node
+    async def outer(q: str) -> str:
+        """Defer, then call the inner node.
+
+        Args:
+            q: question.
+        Returns:
+            inner node's answer.
+        """
+        rt.defer(print, "outer")
+        return await rt.call(inner, q)
+
+    conn = rt.Flow("nested-trace", entry_point=outer).connect()
+    conn.invoke("q")
+    assert deferred.drain(10) is True
+
+    ids = _node_ids_by_name(conn)
+    started = {
+        e.payload["node_id"]
+        for e in writer.events
+        if e.scope_id == conn.session_id and e.event_type == "deferred.started"
+    }
+    assert started == {ids["outer"], ids["inner"]}
+
+
+def test_a_job_deferred_by_node_middleware_is_traced_to_that_node(writer):
+    @rt.wrap_node
+    async def schedule(next_node, *args, **kwargs):
+        rt.defer(print, "")
+        return await next_node(*args, **kwargs)
+
+    @rt.function_node(middleware=[schedule])
+    def entry(q: str) -> str:
+        """Answer.
+
+        Args:
+            q: question.
+        Returns:
+            answer.
+        """
+        return "42"
+
+    conn = rt.Flow("mw-trace", entry_point=entry).connect()
+    conn.invoke("q")
+    assert deferred.drain(10) is True
+
+    (entry_id,) = _node_ids_by_name(conn).values()
+    assert set(_deferred_node_ids(writer, conn.session_id)) == {entry_id}
+
+
+def test_a_job_deferred_from_payload_callback_has_no_node(writer):
+    flow = rt.Flow(
+        "cb-trace",
+        entry_point=_make_flow("unused", lambda q: None).entry_point,
+        payload_callback=lambda payload: rt.defer(print, ""),
+        save_state=False,
+    )
+    conn = flow.connect()
+    conn.invoke("q")
+    assert deferred.drain(10) is True
+
+    assert _deferred_node_ids(writer, conn.session_id) == [None, None]
+
+
+def test_the_viz_node_filter_finds_the_jobs_a_node_deferred(tmp_path):
+    writer = JsonlWriter(tmp_path)
+    configure_writers([writer])
+    conn = _make_flow("viz-node", lambda q: rt.defer(print, "")).connect()
+    try:
+        conn.invoke("q")
+        assert deferred.drain(10) is True
+        (entry_id,) = _node_ids_by_name(conn).values()
+
+        query = queries.get_query(tmp_path)
+        assert query is not None
+        rows = queries.list_event_rows(
+            query.con,
+            limit=100,
+            offset=0,
+            session_id=conn.session_id,
+            node_id=entry_id,
+        )
+    finally:
+        queries.close_query()
+        configure.reset_for_tests()
+
+    types = {row["event_type"] for row in rows}
+    assert {"deferred.started", "deferred.completed"} <= types

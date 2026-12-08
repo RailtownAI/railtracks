@@ -80,3 +80,32 @@ def act(action: str) -> str:
 audit_flow = rt.Flow("audit-flow", entry_point=act, context={"user": "alice"})
 audit_flow.invoke("deploy")
 # --8<-- [end: defer_context]
+
+
+# --8<-- [start: defer_after_commit]
+def charge_card(order_id: str) -> None:
+    print(f"charged {order_id}")
+
+
+def send_receipt(order_id: str) -> None:
+    print(f"receipt sent for {order_id}")
+
+
+@rt.function_node
+def checkout(order_id: str) -> str:
+    """Charge an order, then send its receipt after the flow returns.
+
+    Args:
+        order_id: The order to charge.
+
+    Returns:
+        The order's status.
+    """
+    charge_card(order_id)  # if this raises, nothing below runs and no receipt is queued
+    rt.defer(send_receipt, order_id)  # queued only once the charge has succeeded
+    return "paid"
+
+
+checkout_flow = rt.Flow("checkout-flow", entry_point=checkout)
+checkout_flow.invoke("order-42")
+# --8<-- [end: defer_after_commit]

@@ -9,10 +9,13 @@ from .session import SessionEventFamilyBase
 @dataclass(kw_only=True)
 class DeferredEventBase(SessionEventFamilyBase):
     """A deferred job runs after its run has closed, so its events are session-rooted:
-    there is no node or middleware scope left to resolve a parent from."""
+    there is no node or middleware scope left to resolve a parent from. ``node_id`` is the
+    node that called ``rt.defer``, captured at that moment, or ``None`` when it was called
+    outside any node, such as from a ``payload_callback``."""
 
     deferred_id: str
     name: str
+    node_id: str | None
 
 
 @dataclass(kw_only=True)
