@@ -45,7 +45,11 @@ def mock_dependencies(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _clear_leaked_context():
-    """Reset the run context a test may leave behind by not closing its Session."""
+    """Reset the run context left set by tests that never close their `Session()`.
+
+    The `save_state` deprecation-lane tests construct `Session()` without closing it; a
+    later `with Session():` hides that in a full-file run, but `-k` selection does not.
+    """
     yield
     delete_globals()
 
@@ -636,7 +640,7 @@ async def test_astream_call_doesnt_raise_deprecation_warning(recwarn, mock_llm):
 
 @pytest.mark.asyncio
 async def test_call_within_session_raises_deprecation_warning(recwarn):
-    """Using `rt.call()` within a session does not raise DeprecationWarning."""
+    """A user-written `Session()` without a flow raises the flow-name warning."""
 
     with Session():
         await rt.call(_echo, "hi")
@@ -646,7 +650,7 @@ async def test_call_within_session_raises_deprecation_warning(recwarn):
 
 @pytest.mark.asyncio
 async def test_call_within_session_decorator_raises_deprecation_warning(recwarn):
-    """Using `rt.call()` within a session does not raise DeprecationWarning."""
+    """A `@session`-decorated function raises the flow-name warning."""
 
     @session()
     async def inner_function():

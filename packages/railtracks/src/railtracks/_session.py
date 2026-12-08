@@ -485,7 +485,8 @@ def session(
                 broadcast_callback=broadcast_callback,
                 name=name,
                 save_state=save_state,
-                # skip __init__ and this wrapper so the warning lands on the caller
+                # skip __init__ and this wrapper; assumes user code awaits the decorated
+                # function, so `asyncio.run(decorated())` lands in asyncio instead
                 _stack_level=3,
             )
 
