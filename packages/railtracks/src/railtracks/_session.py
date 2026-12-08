@@ -85,13 +85,16 @@ class Session:
         ) = None,
         save_state: bool | None = None,
         payload_callback: Callable[[dict[str, Any]], None] | None = None,
+        _internal_creation: bool = False,
+        _stack_level: int = 2,
     ):
         # first lets read from defaults if nessecary for the provided input config
 
-        if flow_name is None:
+        if not _internal_creation and flow_name is None:
             warnings.warn(
                 "Sessions should be tied to a flow for better observability and state management. Please use the Flow object to create and manage your sessions (see https://docs.railtracks.org/documentation/invocation/flows/ for more details). This warning will become an error in future versions.",
                 DeprecationWarning,
+                stacklevel=_stack_level,
             )
 
         self.executor_config = self.global_config_precedence(
@@ -482,6 +485,8 @@ def session(
                 broadcast_callback=broadcast_callback,
                 name=name,
                 save_state=save_state,
+                # skip __init__ and this wrapper so the warning lands on the caller
+                _stack_level=3,
             )
 
             with session_obj:
