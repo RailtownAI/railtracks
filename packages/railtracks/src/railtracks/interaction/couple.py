@@ -163,6 +163,6 @@ def _extend(
     if model_middleware:
         new_klass = new_klass.extend_model_middleware(*model_middleware)
     if name is not None:
-        new_klass = new_klass.with_name(name)
+        new_klass = new_klass._with_name(name)
 
     return new_klass
