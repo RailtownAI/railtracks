@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import sys
 from collections.abc import Awaitable, Callable
@@ -46,6 +48,7 @@ class _FakeContext:
         self.page = page
         self.closed = False
         self.route_handler = None
+        self.cdp_session = _FakeCDPSession()
 
     async def route(self, pattern: str, handler) -> None:
         assert pattern == "**/*"
@@ -54,8 +57,24 @@ class _FakeContext:
     async def new_page(self) -> _FakePage:
         return self.page
 
+    async def new_cdp_session(self, page: _FakePage) -> _FakeCDPSession:
+        assert page is self.page
+        return self.cdp_session
+
     async def close(self) -> None:
         self.closed = True
+
+
+class _FakeCDPSession:
+    def __init__(self) -> None:
+        self.handlers = {}
+        self.commands: list[tuple[str, dict[str, object]]] = []
+
+    def on(self, event: str, handler) -> None:
+        self.handlers[event] = handler
+
+    async def send(self, method: str, params: dict[str, object]) -> None:
+        self.commands.append((method, params))
 
 
 class _FakeBrowser:
@@ -256,11 +275,18 @@ async def test_extracted_text_is_truncated_with_kept_and_total_lengths(
     )
 
 
-async def test_browser_fetch_reads_javascript_rendered_content(monkeypatch):
+async def test_browser_fetch_reads_javascript_rendered_content_after_redirect(
+    monkeypatch,
+):
     pytest.importorskip("playwright.async_api")
 
     class _Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "/page")
+                self.end_headers()
+                return
             body = (
                 "<html><head><title>Before render</title></head><body>"
                 "<script>document.body.innerHTML = '<h1>Rendered headline</h1>' + "
@@ -280,7 +306,7 @@ async def test_browser_fetch_reads_javascript_rendered_content(monkeypatch):
     thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
     host, port = server.server_address
-    url = f"http://{host}:{port}/"
+    url = f"http://{host}:{port}/redirect"
     monkeypatch.setattr(litellm, "user_url_allowed_hosts", [f"{host}:{port}"])
     backend = BrowserFetch()
 
@@ -297,6 +323,69 @@ async def test_browser_fetch_reads_javascript_rendered_content(monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+async def test_browser_fetch_blocks_private_redirect_before_following(monkeypatch):
+    pytest.importorskip("playwright.async_api")
+    destination_hits: list[str] = []
+
+    class _DestinationHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            destination_hits.append(self.path)
+            body = _HTML.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    destination_server = ThreadingHTTPServer(("127.0.0.1", 0), _DestinationHandler)
+    destination_thread = Thread(
+        target=destination_server.serve_forever, kwargs={"poll_interval": 0.01}
+    )
+    destination_thread.start()
+    destination_host, destination_port = destination_server.server_address
+    destination_url = f"http://{destination_host}:{destination_port}/private"
+
+    class _RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", destination_url)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    redirect_server = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    redirect_thread = Thread(
+        target=redirect_server.serve_forever, kwargs={"poll_interval": 0.01}
+    )
+    redirect_thread.start()
+    redirect_host, redirect_port = redirect_server.server_address
+    redirect_url = f"http://{redirect_host}:{redirect_port}/redirect"
+    monkeypatch.setattr(
+        litellm, "user_url_allowed_hosts", [f"{redirect_host}:{redirect_port}"]
+    )
+    backend = BrowserFetch(wait_until="domcontentloaded")
+
+    try:
+        result = await backend.fetch(redirect_url)
+        if result.is_error and "Chromium is missing" in (result.error_message or ""):
+            pytest.skip("Chromium browser binary is not installed")
+
+        assert result.is_error is True
+        assert destination_hits == []
+    finally:
+        await backend.close()
+        redirect_server.shutdown()
+        redirect_server.server_close()
+        redirect_thread.join()
+        destination_server.shutdown()
+        destination_server.server_close()
+        destination_thread.join()
 
 
 async def test_close_waits_for_in_flight_fetch(fake_playwright):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from types import TracebackType
 from typing import TYPE_CHECKING, Literal
+from urllib.parse import urljoin
 
 import litellm
 import trafilatura
@@ -11,7 +12,7 @@ from litellm.litellm_core_utils.url_utils import validate_url
 from ..models import FetchResult
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, Playwright, Route
+    from playwright.async_api import Browser, CDPSession, Playwright, Route
 
 _DEFAULT_MAX_CHARS = 20_000
 _DEFAULT_TIMEOUT = 30.0
@@ -195,6 +196,19 @@ class BrowserFetch:
 
             await context.route("**/*", validate_request)
             page = await context.new_page()
+            # Playwright routes skip redirect destinations, so pause responses first.
+            cdp_session: CDPSession = await context.new_cdp_session(page)
+
+            async def validate_redirect(event: dict[str, object]) -> None:
+                await _continue_validated_response(
+                    cdp_session, event, blocked_navigation
+                )
+
+            cdp_session.on("Fetch.requestPaused", validate_redirect)
+            await cdp_session.send(
+                "Fetch.enable",
+                {"patterns": [{"urlPattern": "*", "requestStage": "Response"}]},
+            )
             try:
                 await page.goto(
                     url,
@@ -264,6 +278,64 @@ class BrowserFetch:
                 self._playwright = None
                 raise
             return self._browser
+
+
+async def _continue_validated_response(
+    cdp_session: CDPSession,
+    event: dict[str, object],
+    blocked_navigation: list[str],
+) -> None:
+    request_id = event.get("requestId")
+    if not isinstance(request_id, str):
+        return
+    if event.get("responseErrorReason") is not None:
+        await cdp_session.send(
+            "Fetch.failRequest", {"requestId": request_id, "errorReason": "Failed"}
+        )
+        return
+
+    try:
+        redirect_target = _redirect_target(event)
+        if redirect_target is not None and litellm.user_url_validation:
+            await asyncio.to_thread(validate_url, redirect_target)
+    except Exception as e:
+        if event.get("resourceType") == "Document":
+            blocked_navigation.append(repr(e))
+        await cdp_session.send(
+            "Fetch.failRequest",
+            {"requestId": request_id, "errorReason": "BlockedByClient"},
+        )
+        return
+
+    await cdp_session.send("Fetch.continueResponse", {"requestId": request_id})
+
+
+def _redirect_target(event: dict[str, object]) -> str | None:
+    status = event.get("responseStatusCode")
+    headers = event.get("responseHeaders")
+    if not isinstance(status, int) or not 300 <= status < 400:
+        return None
+    if not isinstance(headers, list):
+        return None
+
+    location = None
+    for header in headers:
+        if not isinstance(header, dict):
+            continue
+        name = header.get("name")
+        value = header.get("value")
+        if isinstance(name, str) and name.lower() == "location":
+            if not isinstance(value, str):
+                raise ValueError("Redirect response has an invalid Location header")
+            location = value
+            break
+    if location is None:
+        return None
+
+    request = event.get("request")
+    if not isinstance(request, dict) or not isinstance(request.get("url"), str):
+        raise ValueError("Redirect response has no request URL")
+    return urljoin(request["url"], location)
 
 
 def _is_missing_browser_binary(error: Exception) -> bool:

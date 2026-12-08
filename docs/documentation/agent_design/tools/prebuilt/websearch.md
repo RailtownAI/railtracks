@@ -80,7 +80,7 @@ The default navigation timeout is 30 seconds. By default, `BrowserFetch` returns
 
 ## Internal addresses
 
-The URL passed to `fetch` usually comes from the model, which may have picked it up from a page anyone can write. `HttpFetch` refuses URLs that resolve to a non-public address, such as `localhost`, a private network or the cloud metadata service at `169.254.169.254`, and checks every redirect the same way. `BrowserFetch` applies the same address checks to navigation and routed page requests, with service workers disabled so they cannot bypass those routes. A refused URL comes back to the agent as a failed fetch.
+The URL passed to `fetch` usually comes from the model, which may have picked it up from a page anyone can write. `HttpFetch` refuses URLs that resolve to a non-public address, such as `localhost`, a private network or the cloud metadata service at `169.254.169.254`, and checks every redirect the same way. `BrowserFetch` applies the same address checks to navigation and routed page requests, and checks each redirect target before Chromium follows it. Service workers are disabled so they cannot bypass request routing. A refused URL comes back to the agent as a failed fetch.
 
 The check is litellm's, the same one litellm applies to the image URLs it downloads. It resolves the host on your machine, so it needs local DNS even when you fetch through a proxy. To let the agent read an internal host, add the host to litellm's allowlist. The setting applies to the whole process:
 
