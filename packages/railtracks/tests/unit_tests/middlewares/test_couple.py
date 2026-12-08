@@ -608,3 +608,24 @@ async def test_both_variants_can_be_tools_of_one_parent(mock_llm):
         "Parent",
         "TLDR Lawyer",
     ]
+
+
+def test_unnamed_variant_as_a_sibling_tool_gets_a_helpful_error(mock_llm):
+    """Without name=, an agent and its coupled variant collide on their tool name. The
+    error tells them apart by middleware and points to couple(name=)."""
+    lawyer = _make_lawyer(mock_llm)
+    tldr_lawyer = couple(
+        lawyer, model_middleware=[rt.wrap_llm(_passthrough, name="tldr")]
+    )
+
+    with pytest.raises(NodeCreationError) as exc_info:
+        rt.agent_node("Parent", llm=mock_llm(), tool_nodes=[lawyer, tldr_lawyer])
+
+    assert exc_info.value.notes is not None
+    message = str(exc_info.value)
+    assert "LawyerNode (model_middleware=[tldr])" in message
+    assert any("rt.couple" in note for note in exc_info.value.notes)
+
+
+async def _passthrough(call, *args, **kwargs):
+    return await call(*args, **kwargs)
