@@ -157,6 +157,33 @@ async def test_model_prompt_omits_sensitive_arguments_recursively(monkeypatch):
     assert '"action": "read"' in prompt
 
 
+async def test_model_prompt_omits_camel_case_and_plural_sensitive_keys(monkeypatch):
+    labeler = ToolStepLabeler(model=Mock(), input_max_chars=4_000)
+    call = AsyncMock(return_value=Mock(content="Fetched the account"))
+    monkeypatch.setattr(labeler_module, "call_node", call)
+
+    await labeler._label(
+        "lookup",
+        {
+            "query": "safe account lookup",
+            "accessToken": "violet mountain mirror 642",
+            "clientSecret": "amber ribbon planet 851",
+            "credentials": "silver meadow telescope 274",
+            "api-keys": "bronze valley comet 963",
+            "APIKey": "cobalt lantern garden 185",
+        },
+        "ok",
+    )
+
+    call.assert_awaited_once()
+    prompt = call.await_args.args[1]
+    for marker in ("mountain", "ribbon", "meadow", "valley", "lantern"):
+        assert marker not in prompt
+    for key in ("accessToken", "clientSecret", "credentials", "api-keys", "APIKey"):
+        assert key not in prompt
+    assert '"query": "safe account lookup"' in prompt
+
+
 async def test_model_fallback_runs_once_and_writes_a_correlatable_event(monkeypatch):
     writer = _CollectingWriter()
     configure.configure_writers([writer])

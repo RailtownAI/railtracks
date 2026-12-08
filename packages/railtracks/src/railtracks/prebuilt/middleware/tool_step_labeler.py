@@ -33,7 +33,7 @@ _TOKEN = re.compile(
 )
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
 _SENSITIVE_ARGUMENT = re.compile(
-    r"(?:^|_)(?:api[_-]?key|auth|credential|file|id|identifier|password|path|secret|token|uri|url)(?:_|$)",
+    r"(?:^|_)(?:api_keys?|auth(?:entication|orization)?|credentials?|files?|ids?|identifiers?|passwords?|paths?|secrets?|tokens?|uris?|urls?)(?:_|$)",
     re.IGNORECASE,
 )
 _SAFE_CATEGORY = frozenset(
@@ -283,7 +283,7 @@ class ToolStepLabeler(ModelOnlyMiddleware, ToolResultObserver):
 def _safe_arguments(arguments: Mapping[str, object]) -> dict[str, object]:
     safe: dict[str, object] = {}
     for key, value in arguments.items():
-        if _SENSITIVE_ARGUMENT.search(key):
+        if _is_sensitive_argument(key):
             continue
         if isinstance(value, bool) or isinstance(value, int):
             safe[key] = value
@@ -298,12 +298,19 @@ def _safe_arguments(arguments: Mapping[str, object]) -> dict[str, object]:
     return safe
 
 
+def _is_sensitive_argument(key: str) -> bool:
+    normalized_key = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", key)
+    normalized_key = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", normalized_key)
+    normalized_key = re.sub(r"[^A-Za-z0-9]+", "_", normalized_key)
+    return bool(_SENSITIVE_ARGUMENT.search(normalized_key.strip("_").casefold()))
+
+
 def _without_sensitive_arguments(value: object) -> object:
     if isinstance(value, Mapping):
         return {
             key: _without_sensitive_arguments(nested_value)
             for key, nested_value in value.items()
-            if not isinstance(key, str) or not _SENSITIVE_ARGUMENT.search(key)
+            if not isinstance(key, str) or not _is_sensitive_argument(key)
         }
     if isinstance(value, (list, tuple)):
         return [_without_sensitive_arguments(item) for item in value]
@@ -377,7 +384,7 @@ def _validate_label(
         if not isinstance(value, str):
             continue
         excerpt = value.strip()
-        min_length = 4 if _SENSITIVE_ARGUMENT.search(key) else 12
+        min_length = 4 if _is_sensitive_argument(key) else 12
         if len(excerpt) >= min_length and excerpt.casefold() in normalized_label:
             return None
     if isinstance(result, str):
