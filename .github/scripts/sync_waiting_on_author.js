@@ -11,27 +11,50 @@ const OPEN_PRS_QUERY = `
           reviewDecision
           author { login }
           labels(first: 30) { nodes { name } }
-          timelineItems(
-            last: 100
-            itemTypes: [
-              PULL_REQUEST_COMMIT
-              HEAD_REF_FORCE_PUSHED_EVENT
-              ISSUE_COMMENT
-              PULL_REQUEST_REVIEW
-            ]
-          ) {
-            nodes {
-              __typename
-              ... on PullRequestCommit {
-                commit {
-                  author { user { login } }
-                  committer { user { login } }
-                }
+        }
+      }
+    }
+  }
+`;
+
+const ACTIVE_REVIEWS_QUERY = `
+  query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        latestOpinionatedReviews(first: 100, after: $after, writersOnly: true) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id state submittedAt }
+        }
+      }
+    }
+  }
+`;
+
+const TIMELINE_QUERY = `
+  query($owner: String!, $repo: String!, $number: Int!, $before: String) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        timelineItems(
+          last: 100
+          before: $before
+          itemTypes: [
+            PULL_REQUEST_COMMIT
+            HEAD_REF_FORCE_PUSHED_EVENT
+            ISSUE_COMMENT
+            PULL_REQUEST_REVIEW
+          ]
+        ) {
+          pageInfo { hasPreviousPage startCursor }
+          nodes {
+            ... on PullRequestCommit {
+              commit {
+                author { user { login } }
+                committer { user { login } }
               }
-              ... on HeadRefForcePushedEvent { actor { login } }
-              ... on IssueComment { author { login } }
-              ... on PullRequestReview { author { login } state authorCanPushToRepository }
             }
+            ... on HeadRefForcePushedEvent { actor { login } }
+            ... on IssueComment { author { login } }
+            ... on PullRequestReview { id author { login } }
           }
         }
       }
@@ -47,11 +70,59 @@ function isAuthorEvent(item, login) {
   return false;
 }
 
+async function getActiveRequests(github, ref) {
+  const requests = new Map();
+  let after = null;
+  do {
+    const { repository } = await github.graphql(ACTIVE_REVIEWS_QUERY, { ...ref, after });
+    const { nodes, pageInfo } = repository.pullRequest.latestOpinionatedReviews;
+    for (const review of nodes) {
+      if (review.state === "CHANGES_REQUESTED") {
+        requests.set(review.id, review.submittedAt);
+      }
+    }
+    after = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+  } while (after);
+  return requests;
+}
+
+async function findUnansweredRequest(github, ref, activeRequests, login) {
+  let before = null;
+  do {
+    const { repository } = await github.graphql(TIMELINE_QUERY, { ...ref, before });
+    const { nodes, pageInfo } = repository.pullRequest.timelineItems;
+    // Timeline order keeps commits in push order even when their dates are older.
+    const lastRequest = nodes.findLastIndex((item) => activeRequests.has(item.id));
+    if (nodes.slice(lastRequest + 1).some((item) => isAuthorEvent(item, login))) {
+      return null;
+    }
+    if (lastRequest !== -1) return nodes[lastRequest].id;
+    before = pageInfo.hasPreviousPage ? pageInfo.startCursor : null;
+  } while (before);
+  return null;
+}
+
+async function hasInlineResponse(github, ref, login, submittedAt) {
+  // Standalone review replies do not appear as separate timeline events.
+  const reviewTime = Date.parse(submittedAt);
+  const comments = await github.paginate(github.rest.pulls.listReviewComments, {
+    owner: ref.owner,
+    repo: ref.repo,
+    pull_number: ref.number,
+    since: submittedAt,
+    per_page: 100,
+  });
+  return comments.some(
+    (comment) =>
+      comment.user?.login === login && Date.parse(comment.created_at) > reviewTime
+  );
+}
+
 /**
  * Determine label additions/removals for a single open PR.
  * Returns null when the PR is exempt or already in the desired state.
  */
-function evaluatePr(pr, { waitingLabel, staleLabel, exempt }) {
+async function evaluatePr(pr, { waitingLabel, staleLabel, exempt }, github, repo) {
   if (!pr.author) return null;
 
   const names = pr.labels.nodes.map((l) => l.name);
@@ -66,25 +137,17 @@ function evaluatePr(pr, { waitingLabel, staleLabel, exempt }) {
   if (pr.isDraft) {
     why = "draft";
   } else if (pr.reviewDecision === "CHANGES_REQUESTED") {
-    const items = pr.timelineItems.nodes;
-    // Timeline order is event order, so position alone settles who moved last.
-    // Commit dates are not push times and would misread older commits pushed later.
-    // Push access identifies a maintainer; authorAssociation cannot, because a
-    // private organization member reads as CONTRIBUTOR to the workflow token.
-    const lastRequest = items.findLastIndex(
-      (i) =>
-        i.__typename === "PullRequestReview" &&
-        i.state === "CHANGES_REQUESTED" &&
-        i.authorCanPushToRepository
-    );
-    if (lastRequest === -1) {
-      why = "review older than the timeline window";
+    const ref = { ...repo, number: pr.number };
+    const activeRequests = await getActiveRequests(github, ref);
+    if (activeRequests.size === 0) {
+      why = "no active maintainer change request";
     } else {
-      const replied = items
-        .slice(lastRequest + 1)
-        .some((i) => isAuthorEvent(i, pr.author.login));
-      waiting = !replied;
-      why = replied ? "author replied after the review" : "author has not replied";
+      const login = pr.author.login;
+      const reviewId = await findUnansweredRequest(github, ref, activeRequests, login);
+      waiting =
+        reviewId !== null &&
+        !(await hasInlineResponse(github, ref, login, activeRequests.get(reviewId)));
+      why = waiting ? "author has not replied" : "no unanswered maintainer change request";
     }
   }
 
@@ -101,6 +164,7 @@ function evaluatePr(pr, { waitingLabel, staleLabel, exempt }) {
 }
 
 async function syncWaitingOnAuthor({ github, context, core, env = process.env }) {
+  const { repo } = context;
   const waitingLabel = env.WAITING_LABEL || "status:waiting-on-author";
   const staleLabel = env.STALE_LABEL ?? "status:stale";
   const exempt = new Set(
@@ -115,8 +179,7 @@ async function syncWaitingOnAuthor({ github, context, core, env = process.env })
   let cursor = null;
   for (;;) {
     const { repository } = await github.graphql(OPEN_PRS_QUERY, {
-      owner: context.repo.owner,
-      repo: context.repo.repo,
+      ...repo,
       cursor,
     });
     prs.push(...repository.pullRequests.nodes);
@@ -126,7 +189,7 @@ async function syncWaitingOnAuthor({ github, context, core, env = process.env })
 
   const rows = [];
   for (const pr of prs) {
-    const plan = evaluatePr(pr, { waitingLabel, staleLabel, exempt });
+    const plan = await evaluatePr(pr, { waitingLabel, staleLabel, exempt }, github, repo);
     if (!plan) continue;
 
     const actions = [];
@@ -137,8 +200,7 @@ async function syncWaitingOnAuthor({ github, context, core, env = process.env })
     if (dryRun) continue;
 
     const ref = {
-      owner: context.repo.owner,
-      repo: context.repo.repo,
+      ...repo,
       issue_number: pr.number,
     };
     if (plan.add.length) {
@@ -178,5 +240,4 @@ async function syncWaitingOnAuthor({ github, context, core, env = process.env })
   return { scanned: prs.length, changes: rows };
 }
 
-syncWaitingOnAuthor.evaluatePr = evaluatePr;
 module.exports = syncWaitingOnAuthor;
