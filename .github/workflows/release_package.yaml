@@ -6,21 +6,22 @@ on:
 
 permissions:
   contents: read
-  id-token: write # Required for Azure authentication
 
 env:
   RELEASE_TAG: ${{ github.ref_name }}
 
 jobs:
-  publish-railtracks:
-    name: Publish Railtracks Core
+  build-railtracks:
+    name: Build Railtracks Core
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
 
@@ -38,25 +39,47 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"
-          pip install flit
+          pip install "flit==4.2.0"
 
       - name: Normalize version number
         run: |
           VERSION_CLEANED=${{ env.RELEASE_TAG }}
           VERSION_CLEANED=${VERSION_CLEANED#v}  # Remove 'v' if present
           echo "VERSION_CLEANED=$VERSION_CLEANED" >> $GITHUB_ENV
-          echo "Publishing railtracks version: $VERSION_CLEANED"
+          echo "Building railtracks version: $VERSION_CLEANED"
 
       - name: Update version in railtracks __init__.py
         run: |
           sed -i -E 's/__version__ = ".+"/__version__ = "'"$VERSION_CLEANED"'"/' packages/railtracks/src/railtracks/__init__.py
           echo "Updated railtracks __init__.py to version $VERSION_CLEANED"
 
-      - name: Build and Publish Railtracks Core to PyPI
-        env:
-          FLIT_INDEX_URL: "https://upload.pypi.org/legacy/"
-          FLIT_USERNAME: "__token__"
-          FLIT_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+      - name: Build Railtracks Core
         run: |
           cd packages/railtracks
-          flit publish
+          flit build
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: railtracks-dist
+          path: packages/railtracks/dist/
+          if-no-files-found: error
+
+  publish-railtracks:
+    name: Publish Railtracks Core to PyPI
+    needs: build-railtracks
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/railtracks/
+    permissions:
+      id-token: write # Trusted Publishing: lets this job mint a short-lived PyPI upload token
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: railtracks-dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
