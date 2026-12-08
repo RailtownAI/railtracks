@@ -298,6 +298,18 @@ def _safe_arguments(arguments: Mapping[str, object]) -> dict[str, object]:
     return safe
 
 
+def _without_sensitive_arguments(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {
+            key: _without_sensitive_arguments(nested_value)
+            for key, nested_value in value.items()
+            if not isinstance(key, str) or not _SENSITIVE_ARGUMENT.search(key)
+        }
+    if isinstance(value, (list, tuple)):
+        return [_without_sensitive_arguments(item) for item in value]
+    return value
+
+
 def _label_excerpts(
     arguments: Mapping[str, object], result: object, max_chars: int
 ) -> tuple[str, str]:
@@ -305,7 +317,7 @@ def _label_excerpts(
     result_limit = max_chars - argument_limit
     try:
         raw_arguments = json.dumps(
-            arguments,
+            _without_sensitive_arguments(arguments),
             ensure_ascii=True,
             default=lambda value: f"<{type(value).__name__}>",
         )

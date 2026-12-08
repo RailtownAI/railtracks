@@ -125,6 +125,38 @@ def test_model_excerpts_are_bounded_and_redact_sensitive_values():
     assert "person@example.com" not in excerpts
 
 
+async def test_model_prompt_omits_sensitive_arguments_recursively(monkeypatch):
+    labeler = ToolStepLabeler(model=Mock(), input_max_chars=2_000)
+    call = AsyncMock(return_value=Mock(content="Searched safely"))
+    monkeypatch.setattr(labeler_module, "call_node", call)
+
+    await labeler._label(
+        "lookup",
+        {
+            "query": "safe search term",
+            "password": "saffron bicycle orbit 731",
+            "options": {
+                "credential": "copper meadow telescope 842",
+                "limit": 5,
+            },
+            "records": [{"api_token": "mint glass comet 992", "action": "read"}],
+        },
+        "ok",
+    )
+
+    call.assert_awaited_once()
+    prompt = call.await_args.args[1]
+    assert "bicycle" not in prompt
+    assert "copper meadow telescope 842" not in prompt
+    assert "glass" not in prompt
+    assert '"password"' not in prompt
+    assert '"credential"' not in prompt
+    assert '"api_token"' not in prompt
+    assert '"query": "safe search term"' in prompt
+    assert '"limit": 5' in prompt
+    assert '"action": "read"' in prompt
+
+
 async def test_model_fallback_runs_once_and_writes_a_correlatable_event(monkeypatch):
     writer = _CollectingWriter()
     configure.configure_writers([writer])
