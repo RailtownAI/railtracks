@@ -56,9 +56,31 @@ By default the toolset uses `HttpFetch`, a plain HTTP request paired with `trafi
 --8<-- "docs/scripts/websearch.py:websearch_fetch_backend"
 ```
 
+### Fetch JavaScript-rendered pages
+
+Install the `websearch-browser` extra to use `BrowserFetch`. It includes the `websearch` dependencies and Playwright; Chromium's browser binary is installed separately:
+
+```bash
+uv pip install "railtracks[websearch-browser]"
+playwright install chromium
+```
+
+`BrowserFetch` launches Chromium on the first fetch and reuses it for later fetches. Close it when the tool set is no longer needed, or use its async context manager to close the browser and Playwright even if the work raises:
+
+```python
+from railtracks.prebuilt.tools.websearch import WebSearchToolSet
+from railtracks.prebuilt.tools.websearch.fetch import BrowserFetch
+
+async with BrowserFetch(wait_until="networkidle") as fetch:
+    web = WebSearchToolSet(fetch=fetch)
+    page_text = await web.fetch("https://example.com")
+```
+
+The default navigation timeout is 30 seconds. By default, `BrowserFetch` returns up to 20,000 extracted characters and appends a marker with the returned and total lengths when the page is longer. Set `max_chars` to change the cap. A page fetch returns a clear error if Playwright or the Chromium browser binary is missing.
+
 ## Internal addresses
 
-The URL passed to `fetch` usually comes from the model, which may have picked it up from a page anyone can write. So `HttpFetch` refuses URLs that resolve to a non-public address, such as `localhost`, a private network or the cloud metadata service at `169.254.169.254`, and checks every redirect the same way. A refused URL comes back to the agent as a failed fetch.
+The URL passed to `fetch` usually comes from the model, which may have picked it up from a page anyone can write. `HttpFetch` refuses URLs that resolve to a non-public address, such as `localhost`, a private network or the cloud metadata service at `169.254.169.254`, and checks every redirect the same way. `BrowserFetch` applies the same address checks to navigation and routed page requests, with service workers disabled so they cannot bypass those routes. A refused URL comes back to the agent as a failed fetch.
 
 The check is litellm's, the same one litellm applies to the image URLs it downloads. It resolves the host on your machine, so it needs local DNS even when you fetch through a proxy. To let the agent read an internal host, add the host to litellm's allowlist. The setting applies to the whole process:
 
