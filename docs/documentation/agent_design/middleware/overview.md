@@ -71,6 +71,15 @@ You can attach middleware to any node at creation time, or at any time after.
 !!! Note
     `couple` returns a **new**, immutable `Node` subclass rather than mutating the original. This means any previous references to the node (e.g. `BaseAgent` above) will not have the new middleware attached. Instead you must use the returned reference (`ExtendedAgent` above) going forward.
 
+### Naming a coupled node
+By default the coupled node keeps the original's name, so the two look the same in the visualizer and the session record. Pass `name=` to tell them apart:
+
+```python
+--8<-- "docs/scripts/middleware.py:couple_name_demo"
+```
+
+The new name is also the node's tool name (made provider-safe, so `"Logged Agent"` becomes `Logged_Agent`), and an agent without a manifest uses it in its tool description. This lets an agent and its coupled variant both be tools of the same parent agent; without `name=`, they would share a tool name and the parent would raise `NodeCreationError`. A manifest's description and parameters are kept as they are. `name=` also works without any middleware, and on a `function_node`.
+
 ## Middleware Ordering
 A common question when working with middleware is how the ordering is determined. Our API is designed to be as simple as possible: every time you add a middleware to a node, it is added as the outermost layer.
 
