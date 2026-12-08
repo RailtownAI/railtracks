@@ -62,6 +62,7 @@ class BrowserFetch:
         self._browser: Browser | None = None
         self._start_lock = asyncio.Lock()
         self._close_lock = asyncio.Lock()
+        self._close_task: asyncio.Task[None] | None = None
         self._active_condition = asyncio.Condition()
         self._active_fetches = 0
         self._closed = False
@@ -82,20 +83,25 @@ class BrowserFetch:
     async def close(self) -> None:
         """Close the reused browser and stop Playwright; safe to call twice."""
         async with self._close_lock:
-            if self._closed:
-                return
-            self._closed = True
-            async with self._active_condition:
-                await self._active_condition.wait_for(lambda: self._active_fetches == 0)
+            if self._close_task is None:
+                self._closed = True
+                self._close_task = asyncio.create_task(self._close_resources())
+            close_task = self._close_task
 
-            browser, self._browser = self._browser, None
-            playwright, self._playwright = self._playwright, None
-            try:
-                if browser is not None:
-                    await browser.close()
-            finally:
-                if playwright is not None:
-                    await playwright.stop()
+        await asyncio.shield(close_task)
+
+    async def _close_resources(self) -> None:
+        async with self._active_condition:
+            await self._active_condition.wait_for(lambda: self._active_fetches == 0)
+
+        browser, self._browser = self._browser, None
+        playwright, self._playwright = self._playwright, None
+        try:
+            if browser is not None:
+                await browser.close()
+        finally:
+            if playwright is not None:
+                await playwright.stop()
 
     async def fetch(self, url: str) -> FetchResult:
         try:

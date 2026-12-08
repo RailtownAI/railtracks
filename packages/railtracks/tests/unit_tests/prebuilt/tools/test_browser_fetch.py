@@ -419,3 +419,33 @@ async def test_close_waits_for_in_flight_fetch(fake_playwright):
 
     assert monkeypatch_browser.close_count == 1
     assert manager.playwright.stop_count == 1
+
+
+async def test_cancelled_close_can_be_retried_after_in_flight_fetch(fake_playwright):
+    entered_navigation = asyncio.Event()
+    finish_navigation = asyncio.Event()
+
+    async def block_navigation(url: str, wait_until: str, timeout: int) -> None:
+        entered_navigation.set()
+        await finish_navigation.wait()
+
+    manager, _ = fake_playwright
+    browser = _FakeBrowser(on_goto=block_navigation)
+    manager.playwright = _FakePlaywright(browser)
+    manager.playwright.chromium = manager.playwright
+    backend = BrowserFetch()
+    fetch_task = asyncio.create_task(backend.fetch("https://example.com"))
+    await asyncio.wait_for(entered_navigation.wait(), timeout=2)
+
+    close_task = asyncio.create_task(backend.close())
+    await asyncio.sleep(0)
+    close_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await close_task
+
+    finish_navigation.set()
+    await fetch_task
+    await backend.close()
+
+    assert browser.close_count == 1
+    assert manager.playwright.stop_count == 1
