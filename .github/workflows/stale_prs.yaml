@@ -35,19 +35,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
       # Derives status:waiting-on-author from review state and clears status:stale
       # once the author responds, so review latency on our side cannot age a PR out.
       - name: Sync status:waiting-on-author from review state
-        uses: actions/github-script@v9
         env:
+          GH_TOKEN: ${{ github.token }}
           WAITING_LABEL: "status:waiting-on-author"
           STALE_LABEL: "status:stale"
           EXEMPT_LABELS: "status:keep-open,status:blocked"
           DRY_RUN: ${{ inputs.dry_run }}
-        with:
-          script: |
-            const sync = require("./.github/scripts/sync_waiting_on_author.js");
-            await sync({ github, context, core });
+        run: python .github/scripts/sync_waiting_on_author.py
 
       - id: stale
         name: Mark and close inactive PRs
@@ -87,13 +88,10 @@ jobs:
       # Covers both PRs closed above and PRs closed manually without merging,
       # avoiding pull_request_target (blocked by default on public repos).
       - name: Notify linked issues for closed unmerged PRs
-        uses: actions/github-script@v9
         env:
+          GH_TOKEN: ${{ github.token }}
           TRACKING_LABEL: "kind:tracking"
           HELP_WANTED_LABEL: "help wanted"
           LOOKBACK_HOURS: "48"
           DRY_RUN: ${{ inputs.dry_run }}
-        with:
-          script: |
-            const notify = require("./.github/scripts/notify_closed_prs.js");
-            await notify({ github, context, core });
+        run: python .github/scripts/notify_closed_prs.py
