@@ -577,9 +577,9 @@ async def langchain_adapter_doc():
     docs = await adapter.aload()
 # --8<-- [end:langchain_adapter_type]
 
-# --8<-- [start:langcahin_adapter_init]
+# --8<-- [start:langchain_adapter_init]
 adapter = LangChainLoaderAdapter(
     loader,
     source="internal://corpus/2026-q1",
 )
-# --8<-- [end:langcahin_adapter_init]
+# --8<-- [end:langchain_adapter_init]

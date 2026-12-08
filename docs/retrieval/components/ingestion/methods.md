@@ -379,7 +379,7 @@ from langchain_community.document_loaders import WikipediaLoader
 ## Basic Usage
 
 ```python
---8<-- "docs/scripts/retrieval/ingestion_example.py:pdf_basic"
+--8<-- "docs/scripts/retrieval/ingestion_example.py:langchain_adapter"
 ```
 
 Each LangChain `Document` becomes one railtracks `Document`:
@@ -395,7 +395,7 @@ Each LangChain `Document` becomes one railtracks `Document`:
 LangChain loaders are source-agnostic, so the adapter cannot guess the right `DocumentType`. Pass it explicitly when you know what you're loading:
 
 ```python
---8<-- "docs/scripts/retrieval/ingestion_example.py:pdf_basic"
+--8<-- "docs/scripts/retrieval/ingestion_example.py:langchain_adapter_type"
 ```
 
 The default is `DocumentType.TEXT`.
