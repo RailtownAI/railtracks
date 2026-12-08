@@ -590,9 +590,8 @@ def test_session_names_are_not_advertised_but_stay_reachable(name):
 
 # ================ END Session: Public Surface ===============
 
+
 # ================ START Session: Deprecation Warnings ===============
-
-
 def _flow_name_warnings(recwarn):
     """Check if flow name deprecation warning is present in recwarn."""
     return [
@@ -655,6 +654,29 @@ async def test_call_within_session_decorator_raises_deprecation_warning(recwarn)
 
     await inner_function()
     assert _flow_name_warnings(recwarn)
+
+
+def test_session_flow_name_warning_points_at_caller(recwarn):
+    """A direct `Session()` attributes the flow-name warning to the caller's line."""
+    with Session():
+        pass
+
+    (warning,) = _flow_name_warnings(recwarn)
+    assert Path(warning.filename).resolve() == Path(__file__).resolve()
+
+
+@pytest.mark.asyncio
+async def test_session_decorator_flow_name_warning_points_at_caller(recwarn):
+    """A `@session`-decorated call attributes the flow-name warning to the caller's line."""
+
+    @session
+    async def decorated():
+        return None
+
+    await decorated()
+
+    (warning,) = _flow_name_warnings(recwarn)
+    assert Path(warning.filename).resolve() == Path(__file__).resolve()
 
 
 # ================ END Session: Deprecation Warnings ===============
