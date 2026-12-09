@@ -4,6 +4,13 @@ from railtracks.llm.content import Content
 
 from .message import Message, Role
 
+# litellm `finish_reason` values (normalized to OpenAI's) meaning the model stopped before
+# finishing its reply, mapped to the cause named in logs and errors.
+INCOMPLETE_FINISH_REASONS: dict[str, str] = {
+    "length": "was cut off at the output token limit",
+    "content_filter": "was stopped by the provider's content filter",
+}
+
 
 class MessageInfo:
     def __init__(
@@ -15,6 +22,7 @@ class MessageInfo:
         model_name: str | None = None,
         total_cost: float | None = None,
         system_fingerprint: str | None = None,
+        finish_reason: str | None = None,
     ):
         """
         Creates a new instance of a message info object.
@@ -26,6 +34,8 @@ class MessageInfo:
             model_name: The name of the model used to generate the response.
             total_cost: The total cost of the request, if applicable.
             system_fingerprint: A unique identifier for the system that processed the request.
+            finish_reason: Why the model stopped, as the provider reported it (e.g. "stop",
+                "length", "content_filter", "tool_calls"), if it reported one.
         """
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
@@ -33,6 +43,7 @@ class MessageInfo:
         self.model_name = model_name
         self.total_cost = total_cost
         self.system_fingerprint = system_fingerprint
+        self.finish_reason = finish_reason
 
     @property
     def total_tokens(self):
@@ -53,7 +64,8 @@ class MessageInfo:
             f"latency={self.latency}, "
             f"model_name={self.model_name}, "
             f"total_cost={self.total_cost}, "
-            f"system_fingerprint={self.system_fingerprint})"
+            f"system_fingerprint={self.system_fingerprint}, "
+            f"finish_reason={self.finish_reason!r})"
         )
 
 
@@ -101,6 +113,14 @@ class Response:
         This object contains additional information about the message, such as input/output tokens and latency.
         """
         return self._message_info
+
+    @property
+    def finish_reason(self) -> str | None:
+        """Why the model stopped, as the provider reported it, or None if it reported none.
+
+        "length" or "content_filter" means the reply ended early and may be incomplete.
+        """
+        return self._message_info.finish_reason
 
     @property
     def text(self) -> str:
