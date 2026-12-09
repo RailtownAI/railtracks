@@ -9,6 +9,7 @@ import inspect
 import re
 import warnings
 from collections.abc import Iterable as ABCIterable
+from enum import Enum
 from typing import Any, Callable, Dict, Iterable, List, Type
 
 from pydantic import BaseModel
@@ -294,12 +295,13 @@ class Tool:
                         param.name, annotation, description, required
                     )
                 except ValueError as e:
+                    notes = []
+                    if isinstance(annotation, type) and issubclass(annotation, Enum):
+                        notes.append("Describe enum values with Literal[...].")
                     raise ToolCreationError(
                         f"Tool {function_name!r}: invalid annotation for parameter "
                         f"{param.name!r}: {e!r}",
-                        notes=[
-                            "Use a supported type or describe enum values with Literal[...]."
-                        ],
+                        notes=notes,
                     ) from e
 
                 parameters.append(param_obj)
@@ -328,7 +330,7 @@ class Tool:
             A Tool instance representing the MCP tool.
         """
         input_schema = getattr(tool, "inputSchema", None)
-        if not input_schema or input_schema["type"] != "object":
+        if not isinstance(input_schema, dict) or input_schema.get("type") != "object":
             raise ToolCreationError(
                 message="The inputSchema for an MCP Tool must be 'object'. ",
                 notes=[
@@ -337,7 +339,14 @@ class Tool:
             )
 
         properties = input_schema.get("properties", {})
-        required_fields = set(input_schema.get("required", []))
+        try:
+            if not isinstance(properties, dict):
+                raise TypeError("schema properties must be a dictionary")
+            required_fields = set(input_schema.get("required", []))
+        except (TypeError, ValueError) as e:
+            raise ToolCreationError(
+                f"Tool {tool.name!r}: invalid input schema: {e!r}"
+            ) from e
         param_objs = set()
         for name, prop in properties.items():
             required = name in required_fields

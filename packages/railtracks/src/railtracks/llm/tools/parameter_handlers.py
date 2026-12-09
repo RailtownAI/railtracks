@@ -5,7 +5,7 @@ from typing import Any, List, Literal, Optional, Set, Tuple, Union, get_origin
 
 from pydantic import BaseModel
 
-from .docstring_parser import param_from_python_type
+from .docstring_parser import _validate_nested_types, param_from_python_type
 from .parameters import (
     ArrayParameter,
     ObjectParameter,
@@ -278,6 +278,8 @@ class DefaultParameterHandler(ParameterHandler):
         if isinstance(param_annotation, Parameter):
             return param_annotation  # pass-through if already a Parameter
 
+        if param_annotation is not inspect.Parameter.empty:
+            _validate_nested_types(param_annotation)
         if (
             param_annotation is Any
             or param_annotation is inspect.Parameter.empty

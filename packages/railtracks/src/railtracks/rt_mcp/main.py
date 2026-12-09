@@ -1,6 +1,5 @@
 import asyncio
 import threading
-import warnings
 from contextlib import AsyncExitStack
 from datetime import timedelta
 from typing import Any
@@ -378,17 +377,8 @@ class MCPServer:
         for tool in tools:
             try:
                 self._tools.append(from_mcp(tool, self.client, self._loop))
-            except (
-                ToolCreationError,
-                ValueError,
-                TypeError,
-                KeyError,
-                AttributeError,
-            ) as e:
-                warnings.warn(
-                    f"Skipping MCP tool {tool.name!r}: {e!r}",
-                    stacklevel=2,
-                )
+            except ToolCreationError as e:
+                logger.warning("Skipping MCP tool %r: %r", tool.name, e)
 
     def close(self, join_timeout: float = 5.0):
         """

@@ -8,11 +8,16 @@ parameter descriptions and other documentation.
 import re
 from typing import Any, Dict, Literal, get_args, get_origin
 
-from .parameters import Parameter, ParameterType
+from pydantic import BaseModel
+
+from .parameters import ArrayParameter, ObjectParameter, Parameter, ParameterType
+from .schema_parser import parse_model_properties
 
 
 def _validate_nested_types(annotation):
     if annotation is Any or annotation is type(None):
+        return
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return
     origin = get_origin(annotation)
     if origin is Literal:
@@ -154,6 +159,31 @@ def param_from_python_type(
     py_type, name: str = "", description: str | None = None, required: bool = True
 ) -> Parameter:
     _validate_nested_types(py_type)
+    if isinstance(py_type, type) and issubclass(py_type, BaseModel):
+        schema = py_type.model_json_schema()
+        return ObjectParameter(
+            name=name,
+            properties=parse_model_properties(schema),
+            description=description,
+            required=required,
+            additional_properties=schema.get("additionalProperties", False),
+            default=schema.get("default"),
+        )
+    args = get_args(py_type)
+    if (
+        get_origin(py_type) is list
+        and args
+        and isinstance(args[0], type)
+        and issubclass(args[0], BaseModel)
+    ):
+        return ArrayParameter(
+            name=name,
+            items=param_from_python_type(args[0], f"{name}_item"),
+            description=description,
+            required=required,
+            max_items=None,
+            additional_properties=False,
+        )
     return Parameter(
         name=name,
         param_type=(
