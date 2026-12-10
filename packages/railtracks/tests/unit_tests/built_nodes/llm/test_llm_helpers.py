@@ -136,7 +136,7 @@ def test_prepare_called_as_tool_ignores_unknown_arguments():
 
     history = prepare(x="hello", made_up="ignored")
 
-    assert "made_up" not in history[0].content
+    assert "made_up" not in history[0].text
 
 
 def test_prepare_called_as_tool_with_every_optional_param_omitted_still_sends_a_message():
@@ -536,3 +536,8 @@ def test_any_sequence_input_works_like_a_list():
 def test_bytes_input_is_rejected():
     with pytest.raises(ValueError, match="Invalid input type"):
         llm_helpers.create_message_history(b"hi")  # type: ignore[arg-type]
+
+
+def test_memoryview_input_is_rejected():
+    with pytest.raises(ValueError, match="Invalid input type"):
+        llm_helpers.create_message_history(memoryview(b"hi"))  # type: ignore[arg-type]

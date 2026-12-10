@@ -176,7 +176,12 @@ class PIIEngine:
         if not records:
             return message, []
         clone = deepcopy(message)
-        clone._content = new_content
+        # Keep the clone's own copies of attachments and tool calls, so the two
+        # messages share nothing.
+        clone._content = [
+            new if isinstance(new, str) else copied
+            for new, copied in zip(new_content, clone._content)
+        ]
         return clone, records
 
     def _detect(self, text: str) -> list[_Span]:

@@ -110,3 +110,7 @@ class TestToolCallingTurn:
         assert decision.output_message.text == "Emailing [EMAIL_ADDRESS] now."
         # Tool call arguments are not scanned, so the call goes through unchanged.
         assert decision.output_message.tool_calls == [call]
+        # The redacted copy shares no parts with the original message.
+        assert (
+            decision.output_message._content[1] is not event.output_message._content[1]
+        )

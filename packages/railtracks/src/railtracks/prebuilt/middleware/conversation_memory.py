@@ -20,8 +20,9 @@ def _continues(existing: MessageHistory, candidate: Sequence[object]) -> bool:
     """Return whether ``candidate`` already opens with every message in ``existing``.
 
     ``Message`` defines no ``__eq__``, so comparing the two lists directly is an
-    identity check that fails the moment either side has been copied. Compare role
-    and content instead, short-circuiting on identity for the common case.
+    identity check that fails the moment either side has been copied. Compare role,
+    content and, for tool results, the call they answer, short-circuiting on
+    identity for the common case.
     """
     if len(candidate) < len(existing):
         return False
@@ -30,9 +31,19 @@ def _continues(existing: MessageHistory, candidate: Sequence[object]) -> bool:
             continue
         if not isinstance(incoming, Message):
             return False
-        if stored.role != incoming.role or stored.content != incoming.content:
+        if _identity(stored) != _identity(incoming):
             return False
     return True
+
+
+def _identity(message: Message) -> tuple[object, ...]:
+    """What makes two messages the same turn: role, content and any tool call link."""
+    return (
+        message.role,
+        message.content,
+        getattr(message, "tool_call_id", None),
+        getattr(message, "name", None),
+    )
 
 
 class ConversationMemory(Middleware):

@@ -849,6 +849,7 @@ class LiteLLMWrapper(ModelBase, ABC):
             _check_structured_finish(finish_reason)
             structured_response = output_schema(**json.loads(accumulated_content))
 
+        message: AssistantMessage[Any]
         if structured_response is not None:
             message = AssistantMessage(content=structured_response)
         elif len(tools) > 0:

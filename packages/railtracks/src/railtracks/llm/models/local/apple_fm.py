@@ -271,9 +271,9 @@ class AppleFMLLM(ModelBase):
         mode. Reject up front instead.
         """
         for msg in messages:
-            if isinstance(msg, UserMessage) and msg.attachments:
+            if msg.attachments:
                 raise NotImplementedError(
-                    "AppleFMLLM does not support UserMessage attachments. "
+                    "AppleFMLLM does not support attachments. "
                     "Apple's on-device SDK exposes fm.ImageAttachment but "
                     "current SDK builds do not process images (they require "
                     "macOS 27 SDKs that are not yet released), so silently "

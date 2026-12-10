@@ -60,7 +60,7 @@ text and attachments. A list may not mix messages with text or attachments."""
 def is_sequence_input(value: object) -> TypeGuard[Sequence[object]]:
     """Return whether an agent input is a sequence of items (a list, tuple or the like), not text."""
     return isinstance(value, Sequence) and not isinstance(
-        value, (str, bytes, bytearray)
+        value, (str, bytes, bytearray, memoryview)
     )
 
 

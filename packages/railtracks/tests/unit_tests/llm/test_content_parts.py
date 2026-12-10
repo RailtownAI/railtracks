@@ -1,5 +1,6 @@
 """Message content as an ordered list of text and attachments."""
 
+from collections import UserList
 from copy import deepcopy
 
 import pytest
@@ -338,3 +339,38 @@ def test_base_message_stores_text_as_one_part():
 
     assert message.content == ["hi"]
     assert message.text == "hi"
+
+
+def test_any_sequence_of_parts_is_stored_as_a_list():
+    call = ToolCall(identifier="c1", name="f", arguments={})
+
+    assistant = AssistantMessage(UserList(["hi", call]))
+    base = Message(content=("hi",), role=Role.assistant)
+
+    assert assistant.content == ["hi", call]
+    assert assistant.tool_calls == [call]
+    assert base.content == ["hi"]
+    assert base.text == "hi"
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: SystemMessage([]),
+        lambda: ToolMessage([], tool_call_id="c1", name="f"),
+    ],
+    ids=["system", "tool"],
+)
+def test_empty_content_is_rejected(build):
+    with pytest.raises(ValueError, match="needs"):
+        build()
+
+
+def test_deprecated_tool_response_bytes_are_decoded():
+    with pytest.warns(DeprecationWarning):
+        message = ToolMessage(
+            ToolResponse(identifier="c1", name="f", result=b"18\xc2\xb0C")
+        )
+
+    assert message.text == "18°C"
+    assert (message.tool_call_id, message.name) == ("c1", "f")

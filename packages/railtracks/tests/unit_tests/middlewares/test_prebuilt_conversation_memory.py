@@ -9,11 +9,18 @@ import railtracks as rt
 from railtracks.built_nodes.llm.llm_helpers import create_message_history
 from railtracks.built_nodes.llm.response import StringResponse
 from railtracks.llm.history import MessageHistory
-from railtracks.llm.message import AssistantMessage, Message, Role, UserMessage
+from railtracks.llm.message import (
+    AssistantMessage,
+    Message,
+    Role,
+    ToolMessage,
+    UserMessage,
+)
 from railtracks.llm.response import Response
 from railtracks.middleware import Middleware, wrap_node
 from railtracks.prebuilt.middleware.conversation_memory import (
     ConversationMemory,
+    _continues,
 )
 
 
@@ -493,3 +500,11 @@ async def test_a_mixed_list_is_rejected_on_every_turn():
         with pytest.raises(ValueError, match="only Messages"):
             await wrapped(mixed)
         assert [m.text for m in memory.get_history()] == ["Hello", "ok"]
+
+
+def test_tool_results_for_different_calls_are_not_the_same_turn():
+    stored = MessageHistory([ToolMessage("OK", tool_call_id="c1", name="f")])
+
+    assert _continues(stored, [ToolMessage("OK", tool_call_id="c1", name="f")])
+    assert not _continues(stored, [ToolMessage("OK", tool_call_id="c2", name="f")])
+    assert not _continues(stored, [ToolMessage("OK", tool_call_id="c1", name="g")])

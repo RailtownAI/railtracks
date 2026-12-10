@@ -442,6 +442,27 @@ def test_attachment_raises_not_implemented(fake_sdk):
     asyncio.run(run())
 
 
+def test_tool_result_attachment_raises_not_implemented(fake_sdk):
+    from railtracks.llm import Attachment, MessageHistory, ToolMessage, UserMessage
+
+    mod = _import_apple_fm_llm()
+    llm = mod.AppleFMLLM()
+
+    image = Attachment.from_bytes(b"\x89PNG\r\n\x1a\n" + bytes(32), filename="x.png")
+    history = MessageHistory(
+        [
+            UserMessage("plot it"),
+            ToolMessage(["Plot:", image], tool_call_id="c1", name="plot"),
+        ]
+    )
+
+    async def run():
+        with pytest.raises(NotImplementedError, match="attachments"):
+            await llm.achat(history)
+
+    asyncio.run(run())
+
+
 def test_normalizer_is_idempotent():
     """Running the normalizer twice should be a no-op on the second pass —
     guards against duplicate x-order entries or clobbered additionalProperties.

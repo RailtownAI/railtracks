@@ -147,3 +147,16 @@ def test_tool_invocations_skips_a_call_with_no_answer_in_its_turn():
     resp = LLMResponse(content=["done"], message_history=history)
 
     assert resp.tool_invocations == [(answered, answer)]
+
+
+def test_tool_invocations_shares_a_duplicate_id_in_one_turn_in_order():
+    first = ToolCall(name="f", identifier="c1", arguments={})
+    second = ToolCall(name="g", identifier="c1", arguments={})
+    first_answer = ToolMessage("r1", tool_call_id="c1", name="f")
+    second_answer = ToolMessage("r2", tool_call_id="c1", name="g")
+    history = MessageHistory(
+        [AssistantMessage([first, second]), first_answer, second_answer]
+    )
+    resp = LLMResponse(content=["done"], message_history=history)
+
+    assert resp.tool_invocations == [(first, first_answer), (second, second_answer)]

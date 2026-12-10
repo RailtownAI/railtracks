@@ -680,6 +680,7 @@ class Role(str, Enum):
 
 
 _TRole = TypeVar("_TRole", bound=Role)
+_TTextRole = TypeVar("_TTextRole", bound=Role)
 
 
 class Message(Generic[_T, _TRole]):
@@ -689,11 +690,19 @@ class Message(Generic[_T, _TRole]):
     Note the content may take on a variety of allowable types.
     """
 
+    @overload
+    def __init__(
+        self: Message[list[str], _TTextRole], content: str, role: _TTextRole
+    ) -> None: ...
+
+    @overload
+    def __init__(self, content: _T, role: _TRole) -> None: ...
+
     def __init__(
         self,
-        content: _T,
+        content: object,
         role: _TRole,
-    ):
+    ) -> None:
         """
         A simple class that represents a message that an LLM can read.
 
@@ -702,13 +711,18 @@ class Message(Generic[_T, _TRole]):
                 - list[ContentPart]: Text, attachments and tool calls, in order.
                 - str: Plain text, stored as a one-part list.
                 - BaseModel: Structured output.
+                Any other sequence of parts, such as a tuple, is stored as a list.
             role: The role of the message (assistant, user, system, tool, etc.).
         """
         assert isinstance(role, Role)
         if isinstance(content, str):
-            content = cast(_T, [content])
-        self.validate_content(content)
-        self._content: _T = content
+            content = [content]
+        elif isinstance(content, Sequence) and not isinstance(
+            content, (list, *_BYTES_LIKE)
+        ):
+            content = list(content)
+        self.validate_content(cast(_T, content))
+        self._content: _T = cast(_T, content)
         self._role = role
 
     @classmethod
@@ -897,12 +911,10 @@ class SystemMessage(_PromptMessage[str, Role.system]):
     """
 
     def __init__(self, content: str | Sequence[str]):
-        super().__init__(
-            content=cast(
-                list[str], _to_parts(content, owner="SystemMessage", allowed=(str,))
-            ),
-            role=Role.system,
-        )
+        parts = _to_parts(content, owner="SystemMessage", allowed=(str,))
+        if not parts:
+            raise ValueError("SystemMessage needs at least one text part.")
+        super().__init__(content=cast(list[str], parts), role=Role.system)
 
 
 def _assistant_content(content: object) -> object:
@@ -912,7 +924,9 @@ def _assistant_content(content: object) -> object:
     if isinstance(content, ToolCalls):
         return [content.text, *content] if content.text else list(content)
     # Before the BaseModel check: a ToolCall is a pydantic model, not structured output.
-    if isinstance(content, (str, Attachment, ToolCall, list, tuple)):
+    if isinstance(content, (str, Attachment, ToolCall)) or (
+        isinstance(content, Sequence) and not isinstance(content, _BYTES_LIKE)
+    ):
         return _to_parts(content, owner="AssistantMessage", allowed=_PART_TYPES)
     return content
 
@@ -1039,10 +1053,10 @@ class ToolMessage(Message[list[UserPart], Role.tool]):
             )
         if tool_call_id is None or name is None:
             raise TypeError("ToolMessage needs tool_call_id and name.")
-        super().__init__(
-            content=cast(list[UserPart], _to_parts(content, owner="ToolMessage")),
-            role=Role.tool,
-        )
+        parts = _to_parts(content, owner="ToolMessage")
+        if not parts:
+            raise ValueError("ToolMessage needs text or at least one attachment.")
+        super().__init__(content=cast(list[UserPart], parts), role=Role.tool)
         self.tool_call_id = tool_call_id
         self.name = name
 

@@ -79,7 +79,8 @@ class LLMResponse(Generic[_T]):
         """Each tool call in the history paired with the `ToolMessage` that answered it, in order.
 
         A call is paired only with the tool messages that directly follow its turn, so a
-        call id reused in a later turn is answered by that turn's result.
+        call id reused in a later turn is answered by that turn's result. Calls that
+        share an id within one turn take that id's results in order.
         """
         history = list(self.message_history)
         pairs: list[tuple[ToolCall, ToolMessage]] = []
@@ -87,16 +88,15 @@ class LLMResponse(Generic[_T]):
             calls = message.tool_calls if message.role == Role.assistant else []
             if not calls:
                 continue
-            answers: dict[str, ToolMessage] = {}
+            answers: dict[str, list[ToolMessage]] = {}
             for later in history[index + 1 :]:
                 if not isinstance(later, ToolMessage):
                     break
-                answers.setdefault(later.tool_call_id, later)
-            pairs.extend(
-                (call, answers[call.identifier])
-                for call in calls
-                if call.identifier in answers
-            )
+                answers.setdefault(later.tool_call_id, []).append(later)
+            for call in calls:
+                queue = answers.get(call.identifier)
+                if queue:
+                    pairs.append((call, queue.pop(0)))
         return pairs
 
 
