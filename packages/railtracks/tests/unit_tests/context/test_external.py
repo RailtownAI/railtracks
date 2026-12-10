@@ -6,7 +6,6 @@ from typing import Callable
 
 import pytest
 from railtracks.context.external import (
-    ExternalContext,
     MutableExternalContext,
 )
 
@@ -250,40 +249,6 @@ def test_mutate_rejects_returned_coroutine_without_warning():
 
     assert not any("was never awaited" in str(w.message) for w in caught)
     assert context.get("count") == 1
-
-
-def test_external_context_subclass_inherits_default_mutate():
-    class DictBackedContext(ExternalContext):
-        def __init__(self):
-            self._data = {"x": 1}
-
-        def update(self, data):
-            self._data.update(data)
-
-        def get(self, key, *, default=None):
-            if key not in self._data:
-                if default is not None:
-                    return default
-                raise KeyError(key)
-            return self._data[key]
-
-        def put(self, key, value):
-            self._data[key] = value
-
-        def delete(self, key):
-            del self._data[key]
-
-        def keys(self):
-            return self._data.keys()
-
-        def items(self):
-            return self._data.items()
-
-    ctx = DictBackedContext()
-    assert ctx.mutate("x", lambda v: v + 2) == 3
-    assert ctx.mutate("y", lambda v: v + 1, default=10) == 11
-    with pytest.raises(KeyError):
-        ctx.mutate("missing", lambda v: v)
 
 
 # ============ END Mutate Tests ===============

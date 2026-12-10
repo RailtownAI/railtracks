@@ -69,16 +69,6 @@ Values are recorded as they were at the moment of the call. A call that raises `
 
 Railtracks' own use of the context isn't recorded, to keep the log to your code's calls. For example, `ConversationMemory`'s history and the reads behind [context injection](#context-injection) don't appear.
 
-## Concurrency
-
-All `rt.context` operations (`get`, `put`, `update`, `delete`, `keys`, and `mutate`) and `FlowConnection.context` methods are thread-safe across parallel sync tools and concurrent external readers.
-
-For read-modify-write updates such as incrementing a counter or appending to a collection, use `rt.context.mutate(key, fn, default=...)` instead of `put(key, get(key) + 1)`. Keep the callback synchronous and return a new value (for example, `lambda xs: [*xs, item]`) rather than mutating a retrieved container in place, since the context lock does not synchronize mutations made outside `rt.context`.
-
-For multi-key consistency, group related writes in a single `rt.context.update({...})` call and read a consistent point-in-time snapshot from a `FlowConnection` with `dict(conn.context.items())`. `rt.context.keys()` returns a snapshot view that is safe to iterate while other threads add or delete keys.
-
-If async nodes need mutual exclusion across an `await`, use [`rt.prebuilt.middleware.Lock`](../agent_design/middleware/prebuilt/list/lock.md) or an `asyncio.Lock`.
-
 ### Choosing what's recorded
 
 Set `RAILTRACKS_CONTEXT_EVENTS` to choose how much of each call is recorded:
@@ -94,6 +84,18 @@ Use `1` when your context holds large values or data you'd rather not have in th
 ```bash
 export RAILTRACKS_CONTEXT_EVENTS=1
 ```
+
+## Concurrency
+
+All `rt.context` operations (`get`, `put`, `update`, `delete`, `keys`, and `mutate`) and `FlowConnection.context` methods are thread-safe across parallel sync tools and concurrent external readers.
+
+For read-modify-write updates such as incrementing a counter or appending to a collection, use `rt.context.mutate(key, fn, default=...)` instead of `put(key, get(key) + 1)`. Keep the callback synchronous and return a new value (for example, `lambda xs: [*xs, item]`) rather than mutating a retrieved container in place, since the context lock does not synchronize mutations made outside `rt.context`.
+
+For multi-key consistency, group related writes in a single `rt.context.update({...})` call and read a consistent point-in-time snapshot from a `FlowConnection` with `dict(conn.context.items())`. `rt.context.keys()` returns a snapshot view that is safe to iterate while other threads add or delete keys.
+
+Events are recorded after the store is updated, so when several threads write the same key, the order of their `context.put` events may differ from the order of the writes. `context.completion` always holds the final value.
+
+If async nodes need mutual exclusion across an `await`, use [`rt.prebuilt.middleware.Lock`](../agent_design/middleware/prebuilt/list/lock.md) or an `asyncio.Lock`.
 
 ## Benefits of Using Context
 

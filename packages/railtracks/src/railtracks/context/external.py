@@ -38,6 +38,7 @@ class ExternalContext(ABC):
     def items(self) -> ItemsView[str, Any]:
         pass
 
+    @abstractmethod
     def mutate(
         self,
         key: str,
@@ -45,10 +46,7 @@ class ExternalContext(ABC):
         *,
         default: Any = _MISSING,
     ) -> _T:
-        """Read-modify-write a single key using ``fn``.
-
-        Subclasses with internal synchronization should override this method to
-        execute the read, transform, and write atomically.
+        """Atomically read, transform, and store the value under ``key``.
 
         Args:
             key (str): The key to update.
@@ -64,23 +62,6 @@ class ExternalContext(ABC):
             KeyError: If ``key`` does not exist and no ``default`` is provided.
             TypeError: If ``fn`` is a coroutine function or returns a coroutine.
         """
-        if inspect.iscoroutinefunction(fn):
-            raise TypeError("mutate() callback must be synchronous.")
-
-        try:
-            current = self.get(key)
-        except KeyError:
-            if default is _MISSING:
-                raise
-            current = default
-
-        new_value = fn(current)
-        if inspect.iscoroutine(new_value):
-            new_value.close()
-            raise TypeError("mutate() callback must be synchronous.")
-
-        self.put(key, new_value)
-        return new_value
 
     def __setitem__(self, key, value):
         self.put(key, value)
