@@ -12,12 +12,15 @@ Pass the history exactly as the model would receive it. An agent adds its `syste
 
 ## How accurate is it?
 
-Treat the result as an approximation and leave headroom. The count comes from [`litellm.token_counter`](https://docs.litellm.ai/docs/completion/token_usage), which uses the exact tokenizer only for OpenAI models. For other providers, including Anthropic and Gemini, it substitutes a similar tokenizer, so the count can differ from what the provider counts and bills.
+Treat the result as an approximation and leave headroom. The count comes from [`litellm.token_counter`](https://docs.litellm.ai/docs/completion/token_usage), which is exact only for OpenAI models that tiktoken knows by name. Newer OpenAI names that tiktoken does not list yet (such as `gpt-6-luna`) and other providers, including Anthropic and Gemini, are counted with a similar tokenizer instead, so the count can differ from what the provider counts and bills.
 
-The exact count arrives with the response, as `response.message_info.input_tokens`.
+After a direct model call (`llm.chat(...)` and friends), the exact count is on `response.message_info.input_tokens`.
 
 ## Things to know
 
+- **Structured output**: the schema passed for structured output is not counted.
 - **Images** are counted at litellm's flat default per image, so no image is downloaded to measure it.
+- **PDFs** are counted page by page when `pypdf` is installed, and as a single image otherwise.
+- **Inline audio** raises a `ValueError`, because litellm cannot count it.
 - **Attachments** the model does not accept raise the same error the call would (`AttachmentNotSupportedError`, or a `ValueError` for a PDF on a model without PDF input).
-- **Model names containing `llama-3`** (for example `groq/llama-3.3-70b-versatile`) make litellm load its Llama 3 tokenizer from Hugging Face, which downloads it the first time. Set `litellm.disable_hf_tokenizer_download = True` to count those with tiktoken instead.
+- **Some model names** make litellm load a tokenizer from Hugging Face, which downloads it the first time: names containing `llama-2` or `llama-3` (for example `groq/llama-3.3-70b-versatile`), and Cohere Command R models. Set `litellm.disable_hf_tokenizer_download = True` to count those with tiktoken instead.

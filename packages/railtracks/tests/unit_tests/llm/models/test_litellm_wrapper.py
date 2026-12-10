@@ -23,6 +23,7 @@ from railtracks.llm import (
     AssistantMessage,
     Attachment,
     AttachmentNotSupportedError,
+    OpenAILLM,
     ToolCalls,
     UserMessage,
 )
@@ -1957,9 +1958,10 @@ class TestEstimateTokens:
                 )
             ]
         )
-        prefixed = _ConcreteLiteLLMWrapperForTest(model_name="openai/gpt-4o")
+        prefixed = OpenAILLM("gpt-4o")
         bare = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4o")
 
+        assert prefixed.model_name() == "openai/gpt-4o"
         assert prefixed.estimate_tokens(history) == bare.estimate_tokens(history)
 
     def test_unroutable_model_name_is_counted_as_given(self, message_history):
@@ -2009,6 +2011,36 @@ class TestEstimateTokens:
 
         with pytest.raises(AttachmentNotSupportedError):
             wrapper.estimate_tokens(history)
+
+    def test_inline_audio_raises(self):
+        history = MessageHistory(
+            [
+                UserMessage(
+                    "Transcribe this.",
+                    attachment=Attachment.from_bytes(b"wav", mime_type="audio/wav"),
+                )
+            ]
+        )
+
+        with pytest.raises(ValueError, match="input_audio"):
+            OpenAILLM("gpt-4o").estimate_tokens(history)
+
+    def test_tool_calling_turns_are_counted(
+        self, user_message, tool_call, tool_message
+    ):
+        wrapper = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4o")
+        question = MessageHistory([user_message])
+        with_tool_turn = MessageHistory(
+            [
+                user_message,
+                AssistantMessage(content=ToolCalls([tool_call])),
+                tool_message,
+            ]
+        )
+
+        assert wrapper.estimate_tokens(with_tool_turn) > wrapper.estimate_tokens(
+            question
+        )
 
 
 # =================================== END estimate_tokens Tests ====================================

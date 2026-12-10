@@ -27,6 +27,7 @@ from typing import (
 
 import litellm
 from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
+from litellm.types.llms.openai import ChatCompletionToolParam
 from litellm.types.utils import (
     ChatCompletionMessageToolCall,
     Function,
@@ -281,13 +282,13 @@ _CONTENT_PART_BUILDERS: Dict[Modality, Callable[[Attachment], Dict[str, Any]]] =
 }
 
 
-def _to_litellm_tool(tool: Tool) -> Dict[str, Any]:
+def _to_litellm_tool(tool: Tool) -> ChatCompletionToolParam:
     """
     Convert your Tool object into the dict format for litellm.completion.
     """
     # parameters may be None
     json_schema = _parameters_to_json_schema(tool.parameters)
-    litellm_tool = {
+    litellm_tool: ChatCompletionToolParam = {
         "type": "function",
         "function": {
             "name": tool.name,
@@ -514,11 +515,12 @@ class LiteLLMWrapper(ModelBase, ABC):
     ) -> int:
         """Estimate the input tokens `messages` and `tools` would use, without calling the provider.
 
-        The count comes from `litellm.token_counter`, which makes no provider call. litellm
-        has the exact tokenizer for OpenAI models only and substitutes a similar one for
-        other providers, so treat the result as an approximation. The exact figure is
-        `response.message_info.input_tokens` after the call. Each image counts as litellm's
-        flat default, so no image is downloaded.
+        The count comes from `litellm.token_counter`, which makes no provider call. It is
+        exact only for OpenAI models that tiktoken knows by name and substitutes a similar
+        tokenizer for others, so treat the result as an approximation. The exact figure is
+        `response.message_info.input_tokens` after a direct model call. Each image counts as
+        litellm's flat default, so no image is downloaded. A structured-output schema is not
+        counted.
 
         Args:
             messages: The message history that would be sent to the model.
@@ -531,7 +533,8 @@ class LiteLLMWrapper(ModelBase, ABC):
             AttachmentNotSupportedError: If a message has an attachment this model does
                 not accept.
             ValueError: If a message has a PDF attachment and litellm's catalog says the
-                model does not take PDF input.
+                model does not take PDF input, or has inline audio, which litellm cannot
+                count.
         """
         return litellm.token_counter(
             model=_tokenizer_model_name(self._model_name),
