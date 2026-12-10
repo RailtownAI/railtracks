@@ -41,7 +41,7 @@ from railtracks.llm.message import (
     UserMessage,
 )
 from railtracks.llm.models._litellm_wrapper import classify_provider_error
-from railtracks.llm.response import Response
+from railtracks.llm.response import INCOMPLETE_FINISH_REASONS, Response
 from railtracks.llm.tools.parameters._base import Parameter
 from railtracks.llm.tools.tool import Tool, ToolCreationError
 from railtracks.nodes.nodes import Node
@@ -176,7 +176,9 @@ def llm_invoke_factory(
                         returned_mess.message
                     )
                 )
-                return prepare_string_response(conversation)
+                return prepare_string_response(
+                    conversation, finish_reason=returned_mess.finish_reason
+                )
             elif path == "Structured":
                 conversation.append(
                     AssistantMessage(returned_mess.message.content).copy_metadata_from(
@@ -184,7 +186,9 @@ def llm_invoke_factory(
                     )
                 )
                 assert schema is not None
-                return prepare_structured_response(conversation, schema)
+                return prepare_structured_response(
+                    conversation, schema, finish_reason=returned_mess.finish_reason
+                )
             elif path == "Tool":
                 await run_tools(returned_mess, conversation, tool_nodes or [])
                 wire = _wire_history(system_message, conversation)
@@ -357,11 +361,17 @@ def process_message(
     elif schema is not None and isinstance(content, schema):
         return "Structured"
     elif not content:
-        reason = (
-            "The model returned no text content. This can happen when the reply is cut "
-            "off or blocked by the provider's content filter, or when the model answers "
-            "with only audio or images, which are not supported."
-        )
+        cause = INCOMPLETE_FINISH_REASONS.get(response.finish_reason or "")
+        if cause is not None:
+            reason = (
+                f"The model returned no text content: the reply {cause} "
+                f"(finish_reason={response.finish_reason!r})."
+            )
+        else:
+            reason = (
+                "The model returned no text content. This can happen when the model "
+                "answers with only audio or images, which are not supported."
+            )
     else:
         expected = "text" if schema is None else f"text or {schema.__name__}"
         reason = (
@@ -438,7 +448,10 @@ def create_message_history(
 
 
 def prepare_structured_response(
-    message_history: MessageHistory, schema: type[_TStructured]
+    message_history: MessageHistory,
+    schema: type[_TStructured],
+    *,
+    finish_reason: str | None = None,
 ) -> StructuredResponse[_TStructured]:
     last_message = message_history[-1]
 
@@ -448,11 +461,15 @@ def prepare_structured_response(
         "Content of the last message must be a dict to be converted into a structured response"
     )
 
-    return StructuredResponse(content=content, message_history=message_history)
+    return StructuredResponse(
+        content=content, message_history=message_history, finish_reason=finish_reason
+    )
 
 
 def prepare_string_response(
     message_history: MessageHistory,
+    *,
+    finish_reason: str | None = None,
 ) -> StringResponse:
     last_message = message_history[-1]
 
@@ -462,4 +479,6 @@ def prepare_string_response(
         "Content of the last message must be text and attachments to be returned as is"
     )
 
-    return StringResponse(content=content, message_history=message_history)
+    return StringResponse(
+        content=content, message_history=message_history, finish_reason=finish_reason
+    )

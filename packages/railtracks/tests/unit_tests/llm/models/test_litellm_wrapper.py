@@ -1756,6 +1756,139 @@ class TestIncompleteReplies:
 
 # ================= END #1620 incomplete reply tests =================================
 
+# ================= START #1686 finish_reason tests ==================================
+
+
+class _Reply(BaseModel):
+    answer: int
+
+
+class TestFinishReason:
+    """#1686: every litellm path reports the turn's `finish_reason` on the `Response`,
+    and a structured reply that ended early fails with its cause, not a JSON error."""
+
+    @pytest.mark.parametrize("finish_reason", ["stop", "length", "content_filter"])
+    def test_chat_handle_base_reports_finish_reason(
+        self, mock_litellm_wrapper, finish_reason
+    ):
+        wrapper = mock_litellm_wrapper()
+        raw = _model_response(content="hi", finish_reason=finish_reason)
+
+        response = wrapper._chat_handle_base(raw, MessageInfo())
+
+        assert response.finish_reason == finish_reason
+
+    def test_structured_handle_base_reports_finish_reason(self, mock_litellm_wrapper):
+        wrapper = mock_litellm_wrapper()
+        raw = _model_response(content='{"answer": 4}', finish_reason="stop")
+
+        response = wrapper._structured_handle_base(raw, MessageInfo(), _Reply)
+
+        assert response.finish_reason == "stop"
+
+    @pytest.mark.parametrize(
+        "tool_calls,finish_reason",
+        [
+            (None, "length"),
+            (
+                [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "f", "arguments": "{}"},
+                    }
+                ],
+                "tool_calls",
+            ),
+        ],
+        ids=["plain_reply", "tool_calls"],
+    )
+    def test_chat_with_tools_reports_finish_reason(
+        self, mock_litellm_wrapper, tool_calls, finish_reason
+    ):
+        wrapper = mock_litellm_wrapper()
+        raw = _model_response(
+            content="hi", finish_reason=finish_reason, tool_calls=tool_calls
+        )
+
+        response = wrapper._chat_with_tools_handler_base(raw, MessageInfo())
+
+        assert response.finish_reason == finish_reason
+
+    @pytest.mark.parametrize("finish_reason", ["stop", "length"])
+    def test_streamed_response_reports_finish_reason(
+        self, mock_litellm_wrapper, finish_reason
+    ):
+        wrapper = mock_litellm_wrapper()
+        chunks = [_delta_chunk(content="hi"), _delta_chunk(finish_reason=finish_reason)]
+
+        _, final = _drain(wrapper, chunks)
+
+        assert final.finish_reason == finish_reason
+
+    def test_streamed_finish_reason_survives_a_trailing_usage_chunk(
+        self, mock_litellm_wrapper
+    ):
+        """The usage chunk rebuilds `message_info`, so it must not drop the reason."""
+        wrapper = mock_litellm_wrapper()
+        chunks = [
+            _delta_chunk(content="hi"),
+            _delta_chunk(finish_reason="length"),
+            ModelResponseStream(
+                model="mock-model",
+                choices=[],
+                usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+            ),
+        ]
+
+        _, final = _drain(wrapper, chunks)
+
+        assert final.message_info.input_tokens == 1
+        assert final.finish_reason == "length"
+
+    def test_streamed_response_without_finish_chunk_reports_none(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = mock_litellm_wrapper()
+
+        _, final = _drain(wrapper, [_delta_chunk(content="hi")])
+
+        assert final.finish_reason is None
+
+    @pytest.mark.parametrize(
+        "finish_reason,cause",
+        [
+            ("length", "cut off at the output token limit"),
+            ("content_filter", "stopped by the provider's content filter"),
+        ],
+    )
+    def test_structured_early_stop_raises_model_error(
+        self, mock_litellm_wrapper, finish_reason, cause
+    ):
+        wrapper = mock_litellm_wrapper()
+        raw = _model_response(content='{"answer": ', finish_reason=finish_reason)
+
+        with pytest.raises(ModelError) as exc:
+            wrapper._structured_handle_base(raw, MessageInfo(), _Reply)
+
+        assert cause in exc.value.reason
+        assert repr(finish_reason) in exc.value.reason
+
+    def test_streamed_structured_early_stop_raises_model_error(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = mock_litellm_wrapper()
+        chunks = [
+            _delta_chunk(content='{"answer": '),
+            _delta_chunk(finish_reason="length"),
+        ]
+
+        with pytest.raises(ModelError, match="cut off at the output token limit"):
+            _drain(wrapper, chunks, output_schema=_Reply)
+
+
+# ================= END #1686 finish_reason tests ====================================
+
 # ================= START #1394 reasoning_effort-default-for-tools tests =============
 
 

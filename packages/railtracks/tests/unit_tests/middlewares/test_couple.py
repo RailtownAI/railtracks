@@ -5,7 +5,9 @@ import threading
 
 import pytest
 import railtracks as rt
+from railtracks.exceptions import NodeCreationError
 from railtracks.interaction import couple
+from railtracks.llm import ToolCall
 from railtracks.middleware import wrap_node
 from railtracks.prebuilt.middleware.lock import Lock
 from railtracks.prebuilt.middleware.max_calls import MaxCalls
@@ -442,3 +444,188 @@ def test_coupled_agent_spends_the_original_max_calls_budget(mock_llm):
     flow = rt.Flow("coupled-budget", entry_point=driver)
     assert flow.invoke() == ["hello", "hello", "MaxCallsExceededError"]
     assert budget.call_count == 2
+
+
+# ================================== name ==================================
+
+
+def _make_lawyer(mock_llm, **kwargs):
+    return rt.agent_node(
+        "Lawyer",
+        llm=mock_llm(custom_response="the terms are fine"),
+        system_message="You read terms of service.",
+        **kwargs,
+    )
+
+
+def test_couple_without_name_keeps_the_original_name(mock_llm):
+    agent_cls = _make_lawyer(mock_llm)
+
+    new_cls = couple(agent_cls, model_middleware=[_model_tracer("m", [])])
+
+    assert new_cls.name() == "Lawyer"
+    assert new_cls.tool_info().name == "Lawyer"
+
+
+def test_couple_name_renames_the_returned_node_only(mock_llm):
+    agent_cls = _make_lawyer(mock_llm)
+    mw = _model_tracer("m", [])
+
+    new_cls = couple(agent_cls, model_middleware=[mw], name="TLDR Lawyer")
+
+    assert issubclass(new_cls, agent_cls)
+    assert new_cls.name() == "TLDR Lawyer"
+    assert new_cls._user_model_middleware == [mw]
+    assert agent_cls.name() == "Lawyer"
+
+
+def test_couple_name_alone_returns_a_renamed_copy(mock_llm):
+    agent_cls = _make_lawyer(mock_llm)
+
+    new_cls = couple(agent_cls, name="Other Lawyer")
+
+    assert new_cls is not agent_cls
+    assert new_cls.name() == "Other Lawyer"
+    assert new_cls._user_middleware == agent_cls._user_middleware
+    assert new_cls._user_model_middleware == agent_cls._user_model_middleware
+
+
+def test_couple_name_flows_into_the_agent_tool(mock_llm):
+    agent_cls = _make_lawyer(mock_llm)
+
+    tool = couple(agent_cls, name="TLDR Lawyer").tool_info()
+
+    assert tool.name == "TLDR_Lawyer"
+    assert '"TLDR Lawyer"' in tool.detail
+    assert tool.detail.endswith("You read terms of service.")
+    assert agent_cls.tool_info().name == "Lawyer"
+    assert '"Lawyer"' in agent_cls.tool_info().detail
+
+
+def test_couple_name_keeps_a_manifest_description(mock_llm):
+    manifest = rt.ToolManifest(description="Reads terms of service.")
+    agent_cls = _make_lawyer(mock_llm, manifest=manifest)
+
+    tool = couple(agent_cls, name="TLDR Lawyer").tool_info()
+
+    assert tool.name == "TLDR_Lawyer"
+    assert tool.detail == "Reads terms of service."
+    assert [p.name for p in tool.parameters or []] == ["request"]
+
+
+def test_couple_name_on_an_agent_without_a_description_fails_under_the_new_name(
+    mock_llm,
+):
+    agent_cls = rt.agent_node("Loner", llm=mock_llm())
+
+    with pytest.raises(NodeCreationError, match="Renamed Loner"):
+        couple(agent_cls, name="Renamed Loner").tool_info()
+
+
+def test_couple_name_survives_further_coupling(mock_llm):
+    renamed = couple(_make_lawyer(mock_llm), name="TLDR Lawyer")
+
+    coupled = couple(renamed, middleware=[_tracer("m", [])])
+
+    assert coupled.name() == "TLDR Lawyer"
+    assert coupled.tool_info().name == "TLDR_Lawyer"
+
+
+def test_couple_name_on_a_renamed_node_uses_the_latest_name(mock_llm):
+    renamed = couple(_make_lawyer(mock_llm), name="TLDR Lawyer")
+
+    again = couple(renamed, name="Short Lawyer")
+
+    assert again.name() == "Short Lawyer"
+    assert again.tool_info().name == "Short_Lawyer"
+    assert '"Short Lawyer"' in again.tool_info().detail
+    assert renamed.name() == "TLDR Lawyer"
+
+
+def test_couple_name_on_rt_function_renames_its_node_type():
+    fn = _make_node()
+    original_tool = fn.node_type.tool_info()
+
+    result = couple(fn, middleware=[_tracer("m", [])], name="Adder")
+
+    assert result.node_type.name() == "Adder"
+    tool = result.node_type.tool_info()
+    assert tool.name == "Adder"
+    assert tool.detail == original_tool.detail
+    assert tool.parameters == original_tool.parameters
+    # the python-level function keeps its own name, and the original is untouched
+    assert result.__name__ == fn.__name__
+    assert fn.node_type.name() == "add"
+    assert fn.node_type.tool_info().name == "add"
+
+
+async def test_couple_name_alone_on_rt_function_still_runs():
+    fn = _make_node()
+
+    result = couple(fn, name="Adder")
+
+    assert result is not fn
+    assert result.node_type.name() == "Adder"
+    assert await _run(result, 2, 3) == 5
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_couple_rejects_a_blank_name(mock_llm, name):
+    with pytest.raises(ValueError, match="non-blank name"):
+        couple(_make_lawyer(mock_llm), name=name)
+    with pytest.raises(ValueError, match="non-blank name"):
+        couple(_make_node(), name=name)
+
+
+async def test_both_variants_can_be_tools_of_one_parent(mock_llm):
+    """With distinct names, an agent and its coupled variant pass the duplicate
+    tool-name check, the parent's tool call reaches the variant it names, and the
+    run records each under its own name."""
+    log = []
+    lawyer = _make_lawyer(mock_llm)
+    tldr_lawyer = couple(
+        lawyer, model_middleware=[_model_tracer("tldr", log)], name="TLDR Lawyer"
+    )
+    parent = rt.agent_node(
+        "Parent",
+        llm=mock_llm(
+            requested_tool_calls=[
+                ToolCall(
+                    name="TLDR_Lawyer",
+                    identifier="call_1",
+                    arguments={"request": "summarise the terms"},
+                )
+            ]
+        ),
+        tool_nodes=[lawyer, tldr_lawyer],
+    )
+
+    conn = rt.Flow("two-lawyers", parent).connect()
+    await conn.ainvoke(user_input="are the terms ok?")
+
+    assert log == ["tldr-in", "tldr-out"]
+    assert [h.node_name for h in conn.message_histories()] == [
+        "Parent",
+        "TLDR Lawyer",
+    ]
+
+
+def test_unnamed_variant_as_a_sibling_tool_gets_a_helpful_error(mock_llm):
+    """Without name=, an agent and its coupled variant collide on their tool name. The
+    error tells them apart by middleware and points to couple(name=)."""
+    lawyer = _make_lawyer(mock_llm)
+    tldr_lawyer = couple(
+        lawyer, model_middleware=[rt.wrap_llm(_passthrough, name="tldr")]
+    )
+
+    with pytest.raises(NodeCreationError) as exc_info:
+        rt.agent_node("Parent", llm=mock_llm(), tool_nodes=[lawyer, tldr_lawyer])
+
+    assert exc_info.value.notes is not None
+    message = str(exc_info.value)
+    assert "LawyerNode (model_middleware=[tldr])" in message
+    assert any("rt.couple" in note for note in exc_info.value.notes)
+
+
+async def _passthrough(call, *args, **kwargs):
+    return await call(*args, **kwargs)

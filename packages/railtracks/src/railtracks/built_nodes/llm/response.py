@@ -23,11 +23,21 @@ class LLMResponse(Generic[_T]):
     Args:
         content: The content of the response, which can be any content of a message
         message_history: The history of messages exchanged during the interaction.
+        finish_reason: Why the model stopped on its final turn, normalized by litellm to
+            OpenAI's values (Anthropic's "max_tokens" becomes "length"). "length" or
+            "content_filter" means the reply may be incomplete.
     """
 
-    def __init__(self, content: _T, message_history: MessageHistory):
+    def __init__(
+        self,
+        content: _T,
+        message_history: MessageHistory,
+        *,
+        finish_reason: str | None = None,
+    ):
         self.content = content
         self.message_history = message_history
+        self.finish_reason = finish_reason
 
     @property
     def text(self) -> str:
@@ -89,16 +99,20 @@ class StructuredResponse(LLMResponse[_TStructured]):
     A specialized response object for structured outputs from LLMs.
 
     Args:
-        model: The structured model that defines the content of the response.
+        content: The structured model that defines the content of the response.
         message_history: The history of messages exchanged during the interaction.
+        finish_reason: Why the model stopped on its final turn, normalized by litellm to
+            OpenAI's values.
     """
 
     def __init__(
         self,
         content: _TStructured,
         message_history: MessageHistory,
+        *,
+        finish_reason: str | None = None,
     ):
-        super().__init__(content, message_history)
+        super().__init__(content, message_history, finish_reason=finish_reason)
 
     @property
     def structured(self) -> _TStructured:
@@ -118,12 +132,18 @@ class StringResponse(LLMResponse[list[ContentPart]]):
     Args:
         content: The reply: a `str`, or a list of text and attachments.
         message_history: The history of messages exchanged during the interaction.
+        finish_reason: Why the model stopped on its final turn, normalized by litellm to
+            OpenAI's values.
     """
 
     def __init__(
-        self, content: str | Sequence[ContentPart], message_history: MessageHistory
+        self,
+        content: str | Sequence[ContentPart],
+        message_history: MessageHistory,
+        *,
+        finish_reason: str | None = None,
     ):
         parts: list[ContentPart] = (
             [content] if isinstance(content, str) else list(content)
         )
-        super().__init__(parts, message_history)
+        super().__init__(parts, message_history, finish_reason=finish_reason)

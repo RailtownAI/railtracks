@@ -92,6 +92,26 @@ ExtendedAgent = rt.couple(BaseAgent, middleware=[retry, log_result])
 # --8<-- [end: attach_after_creation]
 
 
+# --8<-- [start: couple_name_demo]
+LoggedAgent = rt.couple(BaseAgent, middleware=[log_result], name="Logged Agent")
+
+BaseAgent.name()  # "Agent"
+LoggedAgent.name()  # "Logged Agent"
+# --8<-- [end: couple_name_demo]
+
+
+# --8<-- [start: couple_toolset_demo]
+todos = rt.prebuilt.tools.ToDoToolSet()
+
+PlannerAgent = rt.agent_node(
+    name="Planner",
+    llm=rt.llm.OpenAILLM("gpt-6-luna"),
+    tool_nodes=[rt.couple(tool, middleware=[retry]) for tool in todos.tool_set()],
+    system_message=rt.prebuilt.tools.ToDoToolSet.prompt(),
+)
+# --8<-- [end: couple_toolset_demo]
+
+
 # --8<-- [start: function_node_demo]
 # The same middleware works unchanged on a function_node. Only the node-level
 # `middleware=` slot applies, since a function node never calls a model.
