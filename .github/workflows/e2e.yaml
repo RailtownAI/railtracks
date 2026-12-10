@@ -12,8 +12,31 @@ env:
   PYTHON_VERSION: "3.11"
 
 jobs:
+  # Scheduled runs are attributed to whoever last edited the cron line, so the schedule only
+  # re-dispatches this workflow with the github-ci app's token and the tests run as the app.
+  dispatch:
+    name: Dispatch E2E as github-ci
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: cicd
+    permissions: {}
+    steps:
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.GH_APP_CI_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_CI_PRIVATE_KEY }}
+          permission-actions: write
+
+      - name: Dispatch E2E workflow
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/e2e.yaml/dispatches" -f ref=main
+
   end_to_end_tests:
     name: End to End Tests
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -40,3 +63,28 @@ jobs:
 
         run: |
           pytest -s -v --junit-xml=end-to-end-test-results.xml  packages/railtracks/tests/end_to_end packages/railtracks/tests/llm_live_tests
+
+  # App-triggered runs email nobody, so a failure on main is reported as an issue instead.
+  report_failure:
+    name: Report failure
+    needs: [dispatch, end_to_end_tests]
+    # A job that hits timeout-minutes ends as cancelled, not failure; !cancelled() still skips a
+    # run someone cancels by hand.
+    if: github.ref == 'refs/heads/main' && (failure() || contains(needs.*.result, 'cancelled')) && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/report_e2e_failure.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Open or update the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: ./scripts/report_e2e_failure.sh

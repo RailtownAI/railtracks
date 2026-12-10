@@ -46,6 +46,7 @@ DUPLICATE_TOOL_NAMES_NOTES:
   - "Every node in tool_nodes must expose a unique tool_info().name, otherwise the model cannot address them unambiguously."
   - "Pass an explicit name to disambiguate, e.g. rt.function_node(my_func, name=\"my_unique_name\")."
   - "Agents created without a name all share the default name 'LLM Agent', so give each agent used as a tool its own name=."
+  - "A variant made with rt.couple keeps the original's name, so pass name= to rt.couple to give it its own, e.g. rt.couple(agent, model_middleware=[...], name=\"My Variant\")."
 
 INVALID_SYSTEM_MESSAGE_MSG: "system_message must be of type string or SystemMessage, not any other type."
 
