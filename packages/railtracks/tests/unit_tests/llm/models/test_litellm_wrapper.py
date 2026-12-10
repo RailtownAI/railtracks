@@ -1943,11 +1943,31 @@ class TestEstimateTokens:
             assert wrapper.estimate_tokens(message_history) == 42
 
         counter.assert_called_once_with(
-            model="anthropic/claude-sonnet-4-5",
+            model="claude-sonnet-4-5",
             messages=[wrapper._to_litellm_message(m) for m in message_history],
             tools=None,
             use_default_image_token_count=True,
         )
+
+    def test_routing_prefix_does_not_change_the_estimate(self):
+        history = MessageHistory(
+            [
+                UserMessage(
+                    "Café menus: naïve crème brûlée, jalapeño piñata, Zürich. " * 5
+                )
+            ]
+        )
+        prefixed = _ConcreteLiteLLMWrapperForTest(model_name="openai/gpt-4o")
+        bare = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4o")
+
+        assert prefixed.estimate_tokens(history) == bare.estimate_tokens(history)
+
+    def test_unroutable_model_name_is_counted_as_given(self, message_history):
+        wrapper = _ConcreteLiteLLMWrapperForTest(model_name="my-custom-deployment")
+        with patch.object(litellm, "token_counter", return_value=0) as counter:
+            wrapper.estimate_tokens(message_history)
+
+        assert counter.call_args.kwargs["model"] == "my-custom-deployment"
 
     def test_counts_tools_as_they_would_be_sent(self, message_history, tool):
         wrapper = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4o")

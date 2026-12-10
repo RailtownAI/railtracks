@@ -214,6 +214,18 @@ def _model_in_litellm_catalog(model_name: str) -> bool:
     return routed_model in litellm.model_cost
 
 
+def _tokenizer_model_name(model_name: str) -> str:
+    """`model_name` without its routing prefix, the form `litellm.token_counter` picks a tokenizer by.
+
+    Names litellm cannot route are returned unchanged.
+    """
+    try:
+        bare_model, _, _, _ = litellm.get_llm_provider(model=model_name)
+    except litellm.exceptions.BadRequestError:
+        return model_name
+    return bare_model
+
+
 # OpenAI's `input_audio.format` names; other subtypes pass through as they are.
 _INPUT_AUDIO_FORMATS = {
     "audio/mpeg": "mp3",
@@ -502,11 +514,11 @@ class LiteLLMWrapper(ModelBase, ABC):
     ) -> int:
         """Estimate the input tokens `messages` and `tools` would use, without calling the provider.
 
-        The count comes from `litellm.token_counter`, which runs locally. litellm has the
-        exact tokenizer for OpenAI models only; for others, including current Anthropic and
-        Gemini models, it falls back to tiktoken's `cl100k_base`, so treat the result as an
-        approximation. The exact figure is `response.message_info.input_tokens` after the
-        call. Each image counts as litellm's flat default, so no image is downloaded.
+        The count comes from `litellm.token_counter`, which makes no provider call. litellm
+        has the exact tokenizer for OpenAI models only and substitutes a similar one for
+        other providers, so treat the result as an approximation. The exact figure is
+        `response.message_info.input_tokens` after the call. Each image counts as litellm's
+        flat default, so no image is downloaded.
 
         Args:
             messages: The message history that would be sent to the model.
@@ -522,7 +534,7 @@ class LiteLLMWrapper(ModelBase, ABC):
                 model does not take PDF input.
         """
         return litellm.token_counter(
-            model=self._model_name,
+            model=_tokenizer_model_name(self._model_name),
             messages=[self._to_litellm_message(m) for m in messages],
             tools=[_to_litellm_tool(t) for t in tools] if tools else None,
             use_default_image_token_count=True,
