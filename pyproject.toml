@@ -10,6 +10,12 @@ dependencies = [
 ]
 
 
+[tool.uv]
+# soupsieve >= 3.0.2 (docs group) requires Python >= 3.11.5; constraining the
+# lock environment avoids split-resolving vulnerable soupsieve 2.x while keeping
+# the published railtracks package at requires-python = ">=3.11".
+environments = ["python_full_version >= '3.11.5'"]
+
 [tool.uv.sources]
 railtracks = { workspace = true }
 
@@ -25,8 +31,7 @@ docs = [
     # mkdocs-material <9.7.0 caps pymdown-extensions at ~=10.2.
     "mkdocs-material>=9.7.0",
     "mkdocs-material-extensions>=1.3.1",
-    "mkdocs-mermaid2-plugin>=1.2.1",
-    # Pulled in transitively by mkdocs-material and mkdocs-mermaid2-plugin;
+    # Pulled in transitively by mkdocs-material;
     # constrained here so the resolver cannot fall back to a 10.x release.
     "pymdown-extensions>=11.0.2,<12",
     "pdoc>=15.0.4",
