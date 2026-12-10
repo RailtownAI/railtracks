@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, Mock, PropertyMock, patch
 import pytest
 import railtracks as rt
 from railtracks import Session, session
+from railtracks.context.central import delete_globals
 
 
 # ================= START Mock Fixture ============
@@ -40,6 +41,17 @@ def mock_dependencies(monkeypatch):
         "register_globals": m_register_globals,
         "delete_globals": m_delete_globals,
     }
+
+
+@pytest.fixture(autouse=True)
+def _clear_leaked_context():
+    """Reset the run context left set by tests that never close their `Session()`.
+
+    The `save_state` deprecation-lane tests construct `Session()` without closing it; a
+    later `with Session():` hides that in a full-file run, but `-k` selection does not.
+    """
+    yield
+    delete_globals()
 
 
 # ================ END Mock Fixture ===============
@@ -581,3 +593,94 @@ def test_session_names_are_not_advertised_but_stay_reachable(name):
 
 
 # ================ END Session: Public Surface ===============
+
+
+# ================ START Session: Deprecation Warnings ===============
+def _flow_name_warnings(recwarn):
+    """Check if flow name deprecation warning is present in recwarn."""
+    return [
+        w
+        for w in recwarn.list
+        if issubclass(w.category, DeprecationWarning)
+        and "tied to a flow" in str(w.message)
+    ]
+
+
+@rt.function_node
+def _echo(user_input: str) -> str:
+    """Echo the input back.
+
+    Args:
+        user_input (str): The text to echo.
+    """
+    return f"echo: {user_input}"
+
+
+def _streamer(mock_llm):
+    return rt.agent_node(name="Streamer", system_message="stream", llm=mock_llm())
+
+
+@pytest.mark.asyncio
+async def test_top_level_call_doesnt_raise_deprecation_warning(recwarn):
+    """Using `rt.call()` at top level does not raise DeprecationWarning."""
+
+    await rt.call(_echo, "hi")
+
+    assert not _flow_name_warnings(recwarn)
+
+
+@pytest.mark.asyncio
+async def test_astream_call_doesnt_raise_deprecation_warning(recwarn, mock_llm):
+    """Using `rt.astream()` at top level does not raise DeprecationWarning."""
+
+    await rt.astream(_streamer(mock_llm), "hi")
+
+    assert not _flow_name_warnings(recwarn)
+
+
+@pytest.mark.asyncio
+async def test_call_within_session_raises_deprecation_warning(recwarn):
+    """A user-written `Session()` without a flow raises the flow-name warning."""
+
+    with Session():
+        await rt.call(_echo, "hi")
+
+    assert _flow_name_warnings(recwarn)
+
+
+@pytest.mark.asyncio
+async def test_call_within_session_decorator_raises_deprecation_warning(recwarn):
+    """A `@session`-decorated function raises the flow-name warning."""
+
+    @session()
+    async def inner_function():
+        await rt.call(_echo, "hi")
+
+    await inner_function()
+    assert _flow_name_warnings(recwarn)
+
+
+def test_session_flow_name_warning_points_at_caller(recwarn):
+    """A direct `Session()` attributes the flow-name warning to the caller's line."""
+    with Session():
+        pass
+
+    (warning,) = _flow_name_warnings(recwarn)
+    assert Path(warning.filename).resolve() == Path(__file__).resolve()
+
+
+@pytest.mark.asyncio
+async def test_session_decorator_flow_name_warning_points_at_caller(recwarn):
+    """A `@session`-decorated call attributes the flow-name warning to the caller's line."""
+
+    @session
+    async def decorated():
+        return None
+
+    await decorated()
+
+    (warning,) = _flow_name_warnings(recwarn)
+    assert Path(warning.filename).resolve() == Path(__file__).resolve()
+
+
+# ================ END Session: Deprecation Warnings ===============
