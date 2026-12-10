@@ -102,6 +102,7 @@ NAMESPACE_COLUMNS: dict[str, dict[str, ColumnSpec]] = {
         "total_cost": FLOAT,
         "system_fingerprint": STRING,
         "latency": FLOAT,
+        "finish_reason": STRING,
         **_FAILURE,
     },
     "node": {
