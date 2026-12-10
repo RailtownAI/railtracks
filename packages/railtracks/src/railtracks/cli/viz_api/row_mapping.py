@@ -230,7 +230,11 @@ def _to_llm_content(payload: Any) -> LLMContent | None:
     if payload is None:
         return None
     if isinstance(payload, dict) and "role" in payload:
-        return LLMContent(role=payload["role"], content=payload.get("content"))
+        return LLMContent(
+            role=payload["role"],
+            content=payload.get("content"),
+            text=payload.get("text"),
+        )
     return LLMContent(role="assistant", content=payload)
 
 

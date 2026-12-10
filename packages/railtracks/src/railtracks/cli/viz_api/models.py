@@ -243,10 +243,13 @@ class SortOrder(str, Enum):
 
 class LLMContent(BaseModel):
     """One message in an LLM exchange. ``content`` is deliberately untyped: it
-    may be a string, a tool-call list, a tool response, or arbitrary JSON."""
+    may be a string, a tool-call list, a tool response, or arbitrary JSON.
+    ``text`` is what the model said alongside its tool calls in a tool-calling
+    turn, and ``None`` for every other message."""
 
     role: str
     content: Any = None
+    text: str | None = None
 
 
 class Guardrail(BaseModel):
