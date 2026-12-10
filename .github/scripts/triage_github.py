@@ -48,13 +48,20 @@ class GitHub:
                 return
             cursor = page["endCursor"]
 
-    def comments(self, path: str, **params: str) -> Iterator[JsonObject]:
-        """Read all pages of comments from an issues or pulls endpoint."""
+    def paged(self, path: str, **params: str) -> Iterator[JsonObject]:
+        """Read every page of a repository list endpoint."""
         query = urlencode({"per_page": 100, **params})
-        endpoint = f"repos/{self.repository}/{path}/comments?{query}"
+        endpoint = f"repos/{self.repository}/{path}?{query}"
         pages = json.loads(_gh([endpoint, "--paginate", "--slurp"]))
         for page in pages:
             yield from page
+
+    def compare(self, base: str, head: str) -> Iterator[JsonObject]:
+        """Read the commits reachable from head but not from base."""
+        endpoint = f"repos/{self.repository}/compare/{base}...{head}?per_page=100"
+        pages = json.loads(_gh([endpoint, "--paginate", "--slurp"]))
+        for page in pages:
+            yield from page["commits"]
 
     def add_label(self, number: int, label: str) -> None:
         _gh(

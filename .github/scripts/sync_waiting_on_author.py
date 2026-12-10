@@ -39,6 +39,43 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
 """
 
 
+def _author_pushed(github: GitHub, pr: JsonObject, reviewed: str) -> bool:
+    """Report whether the author added a commit of their own since the review."""
+    head = pr["headRefOid"]
+    if head == reviewed:
+        return False
+    number = pr["number"]
+    login = pr["author"]["login"]
+    # Updating the branch moves the head too, and carries in commits the author wrote
+    # on the base branch, so only commits belonging to the PR count as a response.
+    own = {commit["sha"] for commit in github.paged(f"pulls/{number}/commits")}
+    return any(
+        commit["sha"] in own
+        and len(commit["parents"]) == 1
+        and (commit.get("author") or {}).get("login") == login
+        for commit in github.compare(reviewed, head)
+    )
+
+
+def _author_posted(github: GitHub, number: int, login: str, since: str) -> bool:
+    """Report whether the author commented or submitted a review after a moment."""
+    moment = datetime.fromisoformat(since)
+    sources = (
+        (f"issues/{number}/comments", "created_at", {"since": since}),
+        (f"pulls/{number}/comments", "created_at", {"since": since}),
+        # A review carrying only a summary reaches neither comments endpoint.
+        (f"pulls/{number}/reviews", "submitted_at", {}),
+    )
+    for path, stamp, params in sources:
+        for item in github.paged(path, **params):
+            if (item.get("user") or {}).get("login") != login:
+                continue
+            posted = item.get(stamp)
+            if posted and datetime.fromisoformat(posted) > moment:
+                return True
+    return False
+
+
 def _waiting_state(github: GitHub, pr: JsonObject) -> tuple[bool, str]:
     """Report whether a PR is waiting on its author, and the reason."""
     if pr["isDraft"]:
@@ -54,27 +91,14 @@ def _waiting_state(github: GitHub, pr: JsonObject) -> tuple[bool, str]:
     if not requests:
         return False, "no active maintainer change request"
 
-    # A review records the commit it was written against, so a head that has moved
-    # on means the author pushed since. Timeline order is undocumented and commit
-    # dates are not push times, so neither of those can answer this.
-    submitted = [
-        review["submittedAt"]
-        for review in requests
-        if (review["commit"] or {}).get("oid") == pr["headRefOid"]
-    ]
-    if not submitted:
+    # A review records the commit it was written against, which dates the request
+    # without reading timeline order or treating commit dates as push times.
+    latest = max(requests, key=lambda review: review["submittedAt"])
+    reviewed = (latest["commit"] or {}).get("oid")
+    if reviewed and _author_pushed(github, pr, reviewed):
         return False, "author pushed after the change request"
-
-    latest = max(submitted)
-    review_time = datetime.fromisoformat(latest)
-    login = pr["author"]["login"]
-    # Conversation comments and review thread replies are separate endpoints.
-    for path in (f"issues/{number}", f"pulls/{number}"):
-        for comment in github.comments(path, since=latest):
-            if (comment.get("user") or {}).get("login") != login:
-                continue
-            if datetime.fromisoformat(comment["created_at"]) > review_time:
-                return False, "author replied after the change request"
+    if _author_posted(github, number, pr["author"]["login"], latest["submittedAt"]):
+        return False, "author replied after the change request"
     return True, "author has not replied"
 
 

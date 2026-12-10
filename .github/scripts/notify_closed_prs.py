@@ -110,7 +110,7 @@ def notify_closed_prs(
         marker = f"<!-- pr-closed-notice:pr-{pr} -->"
         if any(
             marker in (comment.get("body") or "")
-            for comment in github.comments(f"issues/{issue}")
+            for comment in github.paged(f"issues/{issue}/comments")
         ):
             continue
         if not dry_run:

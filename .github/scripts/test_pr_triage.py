@@ -40,20 +40,26 @@ def open_pr(
     }
 
 
+def commit(sha: str, login: str = "contributor", parents: int = 1) -> JsonObject:
+    return {"sha": sha, "parents": [{}] * parents, "author": {"login": login}}
+
+
 def mock_sync(
     *,
     labels: tuple[str, ...] = (),
     reviews: tuple[JsonObject, ...] = (ACTIVE_REVIEW,),
-    comments: dict[str, tuple[JsonObject, ...]] | None = None,
+    pages: dict[str, tuple[JsonObject, ...]] | None = None,
+    pushed: tuple[JsonObject, ...] = (),
     head: str = HEAD,
 ) -> Mock:
-    by_path = comments or {}
+    by_path = pages or {}
     github = Mock(spec=GitHub)
     github.graphql_nodes.side_effect = (
         iter([open_pr(1, labels=labels, head=head)]),
         iter(reviews),
     )
-    github.comments.side_effect = lambda path, **_: iter(by_path.get(path, ()))
+    github.paged.side_effect = lambda path, **_: iter(by_path.get(path, ()))
+    github.compare.side_effect = lambda *_: iter(pushed)
     return github
 
 
@@ -84,7 +90,7 @@ def closed_pr(
 def mock_notifier(*prs: JsonObject) -> Mock:
     github = Mock(spec=GitHub, repository=REPOSITORY)
     github.graphql_nodes.side_effect = lambda *args: iter(prs)
-    github.comments.return_value = iter(())
+    github.paged.return_value = iter(())
     return github
 
 
@@ -96,8 +102,8 @@ class TriageTests(unittest.TestCase):
     def test_review_thread_reply_clears_both_labels(self) -> None:
         github = mock_sync(
             labels=(WAITING, STALE),
-            comments={
-                "pulls/1": (
+            pages={
+                "pulls/1/comments": (
                     {
                         "user": CONTRIBUTOR,
                         "in_reply_to_id": 123,
@@ -110,10 +116,10 @@ class TriageTests(unittest.TestCase):
         sync_waiting_on_author(github)
 
         self.assertEqual(
-            github.comments.call_args_list,
+            github.paged.call_args_list[:2],
             [
-                call("issues/1", since=REVIEW_TIME),
-                call("pulls/1", since=REVIEW_TIME),
+                call("issues/1/comments", since=REVIEW_TIME),
+                call("pulls/1/comments", since=REVIEW_TIME),
             ],
         )
         self.assertEqual(
@@ -122,8 +128,8 @@ class TriageTests(unittest.TestCase):
 
     def test_editing_a_comment_created_before_the_review_is_not_a_reply(self) -> None:
         github = mock_sync(
-            comments={
-                "issues/1": (
+            pages={
+                "issues/1/comments": (
                     {
                         "user": CONTRIBUTOR,
                         "created_at": "2026-12-07T11:00:00Z",
@@ -137,16 +143,13 @@ class TriageTests(unittest.TestCase):
 
         github.add_label.assert_called_once_with(1, WAITING)
 
-    def test_a_push_after_the_change_request_clears_both_labels(self) -> None:
+    def test_an_author_commit_after_the_change_request_clears_both_labels(self) -> None:
+        pushed = commit("c0ffee01")
         github = mock_sync(
             labels=(WAITING, STALE),
-            reviews=(
-                {
-                    "state": "CHANGES_REQUESTED",
-                    "submittedAt": REVIEW_TIME,
-                    "commit": {"oid": EARLIER_HEAD},
-                },
-            ),
+            head="c0ffee01",
+            pushed=(pushed,),
+            pages={"pulls/1/commits": (pushed,)},
         )
 
         sync_waiting_on_author(github)
@@ -154,7 +157,33 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(
             github.remove_label.call_args_list, [call(1, WAITING), call(1, STALE)]
         )
-        github.comments.assert_not_called()
+
+    def test_a_base_branch_update_leaves_the_pr_waiting(self) -> None:
+        # Merging the base branch carries in a commit the author wrote on main.
+        merge = commit("merge001", "maintainer", parents=2)
+        github = mock_sync(
+            head="merge001",
+            pushed=(commit("onmain01"), merge),
+            pages={"pulls/1/commits": (merge,)},
+        )
+
+        sync_waiting_on_author(github)
+
+        github.add_label.assert_called_once_with(1, WAITING)
+
+    def test_a_summary_only_review_by_the_author_counts_as_a_reply(self) -> None:
+        github = mock_sync(
+            labels=(WAITING,),
+            pages={
+                "pulls/1/reviews": (
+                    {"user": CONTRIBUTOR, "submitted_at": "2026-12-07T12:30:00Z"},
+                )
+            },
+        )
+
+        sync_waiting_on_author(github)
+
+        github.remove_label.assert_called_once_with(1, WAITING)
 
     def test_an_approval_does_not_clear_another_reviewers_request(self) -> None:
         github = mock_sync(
@@ -198,7 +227,7 @@ class TriageTests(unittest.TestCase):
 
         github = Mock(spec=GitHub)
         github.graphql_nodes.side_effect = graphql_nodes
-        github.comments.side_effect = lambda *_, **__: iter(())
+        github.paged.side_effect = lambda *_, **__: iter(())
 
         with self.assertRaises(SystemExit):
             sync_waiting_on_author(github)
@@ -211,7 +240,7 @@ class TriageTests(unittest.TestCase):
 
         notify_closed_prs(github, now=NOW)
 
-        github.comments.assert_not_called()
+        github.paged.assert_not_called()
         github.create_comment.assert_not_called()
 
     def test_linked_open_pr_with_matching_number_keeps_issue_claimed(self) -> None:
@@ -235,14 +264,20 @@ class TriageTests(unittest.TestCase):
         issue_number, body = github.create_comment.call_args.args
         self.assertEqual(issue_number, 10)
         self.assertIn("<!-- pr-closed-notice:pr-2 -->", body)
-        github.comments.return_value = iter([{"body": body}])
+        github.paged.return_value = iter([{"body": body}])
         notify_closed_prs(github, now=NOW)
 
         github.create_comment.assert_called_once()
 
     def test_dry_run_skips_label_additions_removals_and_comments(self) -> None:
         add = mock_sync()
-        remove = mock_sync(labels=(WAITING, STALE), head=EARLIER_HEAD)
+        shipped = commit(EARLIER_HEAD)
+        remove = mock_sync(
+            labels=(WAITING, STALE),
+            head=EARLIER_HEAD,
+            pushed=(shipped,),
+            pages={"pulls/1/commits": (shipped,)},
+        )
         notify = mock_notifier(closed_pr(1, "2026-12-08T10:00:00Z", linked_issue(10)))
 
         sync_waiting_on_author(add, dry_run=True)
@@ -286,7 +321,7 @@ class GitHubTests(unittest.TestCase):
 
     @patch("triage_github._gh", return_value='[[{"id": 1}], [{"id": 2}]]')
     def test_comment_pages_are_flattened(self, gh: Mock) -> None:
-        comments = list(GitHub(REPOSITORY).comments("pulls/1", since=REVIEW_TIME))
+        comments = list(GitHub(REPOSITORY).paged("pulls/1/comments", since=REVIEW_TIME))
 
         self.assertEqual(comments, [{"id": 1}, {"id": 2}])
         gh.assert_called_once_with(
