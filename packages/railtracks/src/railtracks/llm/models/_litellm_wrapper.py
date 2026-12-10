@@ -374,6 +374,7 @@ class LiteLLMWrapper(ModelBase, ABC):
     - `structured`
     - `chat_with_tools`
     - `astream_chat` (and the other `astream_*` per-call streaming methods)
+    - `estimate_tokens` (a local input-token estimate; no provider call)
 
     Each individual API should implement the required `abstract_methods` in order to allow users to interact with a
     model of that type.
@@ -495,6 +496,37 @@ class LiteLLMWrapper(ModelBase, ABC):
             if value is not None:
                 kwargs[name] = value
         return kwargs
+
+    def estimate_tokens(
+        self, messages: MessageHistory, tools: List[Tool] | None = None
+    ) -> int:
+        """Estimate the input tokens `messages` and `tools` would use, without calling the provider.
+
+        The count comes from `litellm.token_counter`, which runs locally. litellm has the
+        exact tokenizer for OpenAI models only; for others, including current Anthropic and
+        Gemini models, it falls back to tiktoken's `cl100k_base`, so treat the result as an
+        approximation. The exact figure is `response.message_info.input_tokens` after the
+        call. Each image counts as litellm's flat default, so no image is downloaded.
+
+        Args:
+            messages: The message history that would be sent to the model.
+            tools: The tools that would be offered to the model, if any.
+
+        Returns:
+            The estimated number of input tokens.
+
+        Raises:
+            AttachmentNotSupportedError: If a message has an attachment this model does
+                not accept.
+            ValueError: If a message has a PDF attachment and litellm's catalog says the
+                model does not take PDF input.
+        """
+        return litellm.token_counter(
+            model=self._model_name,
+            messages=[self._to_litellm_message(m) for m in messages],
+            tools=[_to_litellm_tool(t) for t in tools] if tools else None,
+            use_default_image_token_count=True,
+        )
 
     @overload
     def _invoke(
