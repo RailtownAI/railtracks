@@ -16,8 +16,9 @@ class LLMResponse(Generic[_T]):
     Args:
         content: The content of the response, which can be any content of a message
         message_history: The history of messages exchanged during the interaction.
-        finish_reason: Why the model stopped on its final turn, as the provider reported
-            it. "length" or "content_filter" means the reply may be incomplete.
+        finish_reason: Why the model stopped on its final turn, normalized by litellm to
+            OpenAI's values (Anthropic's "max_tokens" becomes "length"). "length" or
+            "content_filter" means the reply may be incomplete.
     """
 
     def __init__(
@@ -98,7 +99,8 @@ class StructuredResponse(LLMResponse[_TStructured]):
     Args:
         content: The structured model that defines the content of the response.
         message_history: The history of messages exchanged during the interaction.
-        finish_reason: Why the model stopped on its final turn, as the provider reported it.
+        finish_reason: Why the model stopped on its final turn, normalized by litellm to
+            OpenAI's values.
     """
 
     def __init__(
@@ -126,7 +128,8 @@ class StringResponse(LLMResponse[str]):
     Args:
         content: The string content of the response.
         message_history: The history of messages exchanged during the interaction.
-        finish_reason: Why the model stopped on its final turn, as the provider reported it.
+        finish_reason: Why the model stopped on its final turn, normalized by litellm to
+            OpenAI's values.
     """
 
     def __init__(

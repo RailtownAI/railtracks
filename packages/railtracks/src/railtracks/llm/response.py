@@ -34,8 +34,9 @@ class MessageInfo:
             model_name: The name of the model used to generate the response.
             total_cost: The total cost of the request, if applicable.
             system_fingerprint: A unique identifier for the system that processed the request.
-            finish_reason: Why the model stopped, as the provider reported it (e.g. "stop",
-                "length", "content_filter", "tool_calls"), if it reported one.
+            finish_reason: Why the model stopped, normalized by litellm to OpenAI's values
+                ("stop", "length", "content_filter", "tool_calls"; e.g. Anthropic's
+                "max_tokens" becomes "length"), or None if the provider reported none.
         """
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
@@ -116,9 +117,12 @@ class Response:
 
     @property
     def finish_reason(self) -> str | None:
-        """Why the model stopped, as the provider reported it, or None if it reported none.
+        """Why the model stopped, or None if the provider reported no reason.
 
-        "length" or "content_filter" means the reply ended early and may be incomplete.
+        litellm normalizes the value to OpenAI's terms, so check for "stop", "length",
+        "content_filter" or "tool_calls", not the provider's own value (Anthropic's
+        "max_tokens" arrives as "length"). "length" or "content_filter" means the reply
+        ended early and may be incomplete.
         """
         return self._message_info.finish_reason
 
