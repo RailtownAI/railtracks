@@ -31,3 +31,24 @@ def test_array_parameter_repr():
     s = repr(arr)
     assert "ArrayParameter" in s
     assert "arr" in s
+
+
+def test_array_parameter_prefix_items_and_min_items():
+    arr = ArrayParameter(
+        "pair",
+        items=DummyParameter("item"),
+        min_items=2,
+        max_items=2,
+        prefix_items=[DummyParameter("first"), DummyParameter("second")],
+    )
+    schema = arr.to_json_schema()
+    assert schema["prefixItems"] == [{"type": "string"}, {"type": "string"}]
+    assert schema["items"] == {"type": "string"}
+    assert schema["minItems"] == 2
+    assert schema["maxItems"] == 2
+
+
+def test_array_parameter_omits_tuple_keywords_by_default():
+    schema = ArrayParameter("arr", items=DummyParameter("item")).to_json_schema()
+    assert "prefixItems" not in schema
+    assert "minItems" not in schema

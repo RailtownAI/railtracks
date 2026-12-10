@@ -187,25 +187,16 @@ class SequenceParameterHandler(ParameterHandler):
         sequence_args = getattr(param_annotation, "__args__", [])
 
         if is_tuple:
-            # For tuple of multiple types, fallback to UnionParameter of those types
-            options = []
-            for idx, t in enumerate(sequence_args):
-                options.append(
-                    param_from_python_type(
-                        t,
-                        f"{param_name}_tuple_option_{idx}",
-                        f"Option {idx} of tuple",
-                        True,
-                    )
-                )
-            # Create UnionParameter to capture all possible tuple element types
-            return UnionParameter(
-                name=f"{param_name}_tuple_options",
-                options=options,
-                description=f"{description} (tuple of multiple types)"
-                if description
-                else None,
-                required=required,
+            if len(sequence_args) == 2 and sequence_args[1] is Ellipsis:
+                # Tuple[X, ...] is a homogeneous array of any length, same as List[X]
+                is_tuple, sequence_args = False, sequence_args[:1]
+            elif not sequence_args or sequence_args == ((),):
+                # bare `tuple` or `Tuple[()]`: no element types, same as bare `list`
+                is_tuple, sequence_args = False, ()
+
+        if is_tuple:
+            return self._fixed_tuple_parameter(
+                param_name, sequence_args, description, required
             )
         else:
             # For lists, single element type
@@ -260,6 +251,50 @@ class SequenceParameterHandler(ParameterHandler):
                     max_items=None,
                     additional_properties=False,
                 )
+
+    def _fixed_tuple_parameter(
+        self,
+        param_name: str,
+        element_types: Tuple[Any, ...],
+        description: Optional[str],
+        required: bool,
+    ) -> Parameter:
+        """Array schema for a fixed-length tuple: length is pinned, and where the
+        member types differ each position is constrained through ``prefixItems``."""
+        elements = [
+            self._tuple_element_parameter(t, f"{param_name}_item_{idx}")
+            for idx, t in enumerate(element_types)
+        ]
+        distinct: List[Parameter] = []
+        for element in elements:
+            if all(
+                element.to_json_schema() != seen.to_json_schema() for seen in distinct
+            ):
+                distinct.append(element)
+
+        if len(distinct) == 1:
+            items, prefix_items = distinct[0], None
+        else:
+            items = UnionParameter(name=f"{param_name}_item", options=distinct)
+            prefix_items = elements
+
+        return ArrayParameter(
+            name=param_name,
+            items=items,
+            description=description,
+            required=required,
+            min_items=len(elements),
+            max_items=len(elements),
+            prefix_items=prefix_items,
+            additional_properties=False,
+        )
+
+    def _tuple_element_parameter(self, element_type: Any, name: str) -> Parameter:
+        """Parameter for one tuple position; nested sequences and models recurse."""
+        for handler in (self, PydanticModelHandler()):
+            if handler.can_handle(element_type):
+                return handler.create_parameter(name, element_type, None, True)
+        return param_from_python_type(element_type, name, None, True)
 
 
 class DefaultParameterHandler(ParameterHandler):
