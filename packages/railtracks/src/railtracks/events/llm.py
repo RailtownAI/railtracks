@@ -56,6 +56,7 @@ class LLMResponseEvent(LLMMessageBase):
     total_cost: float | None = None
     system_fingerprint: str | None = None
     latency: float | None = None
+    finish_reason: str | None = None
 
     def event_type(self) -> str:
         return "llm.response"
