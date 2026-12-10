@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Generic, Iterable, Type, TypeVar, Union, cast, overload
+from typing import Callable, Generic, Iterable, Type, TypeVar, Union, cast, overload
 
 from pydantic import BaseModel
 
 from railtracks.built_nodes._node_builder import NodeBuilder
 from railtracks.built_nodes._types import ModelSource
-from railtracks.llm import Parameter, SystemMessage
+from railtracks.llm import Parameter, SystemMessage, Tool
 from railtracks.llm.history import MessageHistory
 from railtracks.llm.message import Message, UserMessage
 from railtracks.llm.middleware import ModelMiddleware
@@ -26,6 +26,18 @@ UserInput = Union[str, MessageHistory, list[Message], UserMessage]
 
 
 class LLMNodeBuilder(NodeBuilder[[UserInput], _R], Generic[_R]):
+    def __init__(self) -> None:
+        super().__init__()
+        self._agent_tool: Callable[[str], Tool] | None = None
+
+    def _construct_tool_info(self):
+        agent_tool = self._agent_tool
+        if agent_tool is None:
+            return None
+
+        # built from cls.name(), so a renamed subclass is described under its new name
+        return classmethod(lambda cls: agent_tool(cls.name()))
+
     @overload
     @classmethod
     def llm(
@@ -106,7 +118,7 @@ class LLMNodeBuilder(NodeBuilder[[UserInput], _R], Generic[_R]):
             schema=schema,
         )
 
-        casted_instance._tool_info = agent_tool_info(
+        casted_instance._agent_tool = agent_tool_info(
             agent_name=name,
             system_message=system_message,
             tool_details=tool_details,
