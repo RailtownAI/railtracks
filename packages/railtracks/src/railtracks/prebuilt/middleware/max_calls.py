@@ -101,6 +101,8 @@ class MaxCalls(Middleware[Any, Any, Never]):
         except KeyError:
             count = _CallCount()
             store.put(self._context_key, count)
+            with self._counts_lock:
+                self._counts.add(count)
             return count
 
     def _count(self) -> _CallCount | None:
@@ -131,8 +133,6 @@ class MaxCalls(Middleware[Any, Any, Never]):
     async def _middleware_fn(self, call, *args, **kwargs):
         # a call outside any run must not spend a finished run's budget
         count = self._start_run_count() if is_context_present() else self._unscoped
-        with self._counts_lock:
-            self._counts.add(count)
         self._last = count
         # Read-modify-write is safe under one event loop: no await between them.
         if count.calls >= self._max_calls:

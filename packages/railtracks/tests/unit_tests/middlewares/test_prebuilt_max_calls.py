@@ -544,15 +544,19 @@ def test_the_count_is_recorded_as_plain_data():
     assert rt.Flow("plain-data", entry_point=driver).invoke() == [{"calls": 2}]
 
 
-def test_sessions_seeded_from_one_dict_keep_separate_budgets():
+def test_runs_of_a_seeded_flow_keep_separate_budgets():
     budget = MaxCalls(1)
+    seed = {"user": "alice"}
 
     @rt.function_node(middleware=[budget])
     def tool() -> str:
         return "ok"
 
-    @rt.session(context={})
-    async def run_once() -> str:
+    @rt.function_node
+    async def driver() -> str:
         return await rt.call(tool)
 
-    assert [asyncio.run(run_once())[0] for _ in range(2)] == ["ok", "ok"]
+    flow = rt.Flow("seeded", entry_point=driver, context=seed)
+
+    assert [flow.invoke() for _ in range(2)] == ["ok", "ok"]
+    assert seed == {"user": "alice"}

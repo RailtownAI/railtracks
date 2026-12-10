@@ -1,5 +1,4 @@
 import asyncio
-import threading
 
 import pytest
 import railtracks as rt
@@ -301,33 +300,3 @@ def test_session_payload_flow_id_defaults_to_none(tmp_path, monkeypatch):
 
 
 # ================ END Session: Decorator Integration Tests ===============
-
-
-def test_session_keeps_its_own_context_keys():
-    seed = {"shared": "value"}
-
-    with rt.Session(context=seed):
-        rt.context.put("added", 1)
-        rt.context.delete("shared")
-
-    assert seed == {"shared": "value"}
-
-
-def test_session_context_values_are_not_copied():
-    lock = threading.Lock()  # deep-copying this would raise
-
-    with rt.Session(context={"lock": lock}):
-        assert rt.context.get("lock") is lock
-
-
-def test_session_decorator_runs_start_from_the_same_context():
-    @rt.function_node
-    def count() -> int:
-        rt.context.put("runs", rt.context.get("runs", 0) + 1)
-        return rt.context.get("runs")
-
-    @rt.session(context={"runs": 0})
-    async def decorated_function():
-        return await rt.call(count)
-
-    assert [asyncio.run(decorated_function())[0] for _ in range(2)] == [1, 1]

@@ -66,4 +66,4 @@ Read `call_count` outside a run and it reports the run that last made a call, so
 
 ### Where the count lives
 
-The count is kept in [`rt.context`](../../../../advanced/context.md) under a key made for each instance (it starts with `max_calls_`), which is why every run starts from zero and two instances never share a budget. The count ends with its session, so a long-lived `MaxCalls` keeps nothing from earlier runs. This is the same pattern described in [Middleware state](../../custom.md#middleware-state), and a good reference when writing your own.
+The count is kept in [`rt.context`](../../../../advanced/context.md) under a key made for each instance (it starts with `max_calls_`), which is why every run starts from zero and two instances never share a budget. The count ends with its session, so a long-lived `MaxCalls` keeps only the count of the most recent run. This is the same pattern described in [Middleware state](../../custom.md#middleware-state), and a good reference when writing your own.
