@@ -43,7 +43,7 @@ class ToolOutputSummarizer(ModelOnlyMiddleware):
     next agent model call. The summary call receives a bounded excerpt of the
     result and does not receive the agent's tools.
 
-    Only the text of a result is summarized; its attachments stay in place. If
+    Only the text of a result is summarized; its attachments follow the summary. If
     summarization fails or returns non-text content, the original tool result is
     retained and the agent call continues.
 

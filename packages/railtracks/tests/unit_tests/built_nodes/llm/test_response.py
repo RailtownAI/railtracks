@@ -110,3 +110,40 @@ def test_tool_invocations_pairs_multiple_tool_calls_in_order():
     invocations = resp.tool_invocations
 
     assert invocations == [(call_a, response_a), (call_b, response_b)]
+
+
+def test_tool_invocations_pairs_a_reused_call_id_with_its_own_turn():
+    first = ToolCall(name="f", identifier="call_0", arguments={"x": 1})
+    second = ToolCall(name="f", identifier="call_0", arguments={"x": 2})
+    first_answer = ToolMessage("first", tool_call_id="call_0", name="f")
+    second_answer = ToolMessage("second", tool_call_id="call_0", name="f")
+    history = MessageHistory(
+        [
+            UserMessage("go"),
+            AssistantMessage([first]),
+            first_answer,
+            AssistantMessage([second]),
+            second_answer,
+        ]
+    )
+    resp = LLMResponse(content=["done"], message_history=history)
+
+    assert resp.tool_invocations == [(first, first_answer), (second, second_answer)]
+
+
+def test_tool_invocations_skips_a_call_with_no_answer_in_its_turn():
+    unanswered = ToolCall(name="f", identifier="call_0", arguments={})
+    answered = ToolCall(name="f", identifier="call_1", arguments={})
+    answer = ToolMessage("ok", tool_call_id="call_1", name="f")
+    late = ToolMessage("late", tool_call_id="call_0", name="f")
+    history = MessageHistory(
+        [
+            AssistantMessage([unanswered, answered]),
+            answer,
+            UserMessage("next"),
+            late,
+        ]
+    )
+    resp = LLMResponse(content=["done"], message_history=history)
+
+    assert resp.tool_invocations == [(answered, answer)]

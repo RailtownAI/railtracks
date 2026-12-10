@@ -18,4 +18,4 @@
 ```
 
 !!! note "Scope"
-    Counting is character-based and dependency-free. Word- or token-based counting (e.g. via `tiktoken`) is out of scope today and may arrive in later releases. Only text is counted; attachments count as zero characters.
+    Counting is character-based and dependency-free. Word- or token-based counting (e.g. via `tiktoken`) is out of scope today and may arrive in later releases. A message counts its text, plus each tool call's name and JSON-encoded arguments; a structured (`BaseModel`) reply counts its JSON; attachments count as zero characters.

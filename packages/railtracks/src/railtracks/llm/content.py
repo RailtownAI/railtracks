@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import warnings
 from typing import (
-    TYPE_CHECKING,
     Any,
     AnyStr,
     Dict,
@@ -11,13 +10,9 @@ from typing import (
     Iterable,
     List,
     TypeVar,
-    Union,
 )
 
 from pydantic import BaseModel, Field
-
-if TYPE_CHECKING:
-    from .message import ContentPart
 
 
 ####################################################################################################
@@ -137,6 +132,3 @@ class Stream(Generic[_TOutput]):
 
     def __repr__(self):
         return f"Stream(streamer={self._streamer})"
-
-
-Content = Union["List[ContentPart]", str, BaseModel]

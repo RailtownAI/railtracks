@@ -3,11 +3,11 @@ from typing import Any, Generic, Sequence, TypeVar
 from pydantic import BaseModel
 
 from railtracks.llm import MessageHistory, ToolCall, ToolMessage
-from railtracks.llm.content import Content
 from railtracks.llm.message import (
     Attachment,
-    ContentPart,
+    Content,
     Role,
+    UserPart,
     content_attachments,
     content_text,
     encode_content,
@@ -76,19 +76,28 @@ class LLMResponse(Generic[_T]):
 
     @property
     def tool_invocations(self) -> list[tuple[ToolCall, ToolMessage]]:
-        """Each tool call in the history paired with the `ToolMessage` that answered it, in order."""
-        answers = {
-            msg.tool_call_id: msg
-            for msg in self.message_history
-            if isinstance(msg, ToolMessage)
-        }
-        return [
-            (call, answers[call.identifier])
-            for msg in self.message_history
-            if msg.role == Role.assistant
-            for call in msg.tool_calls
-            if call.identifier in answers
-        ]
+        """Each tool call in the history paired with the `ToolMessage` that answered it, in order.
+
+        A call is paired only with the tool messages that directly follow its turn, so a
+        call id reused in a later turn is answered by that turn's result.
+        """
+        history = list(self.message_history)
+        pairs: list[tuple[ToolCall, ToolMessage]] = []
+        for index, message in enumerate(history):
+            calls = message.tool_calls if message.role == Role.assistant else []
+            if not calls:
+                continue
+            answers: dict[str, ToolMessage] = {}
+            for later in history[index + 1 :]:
+                if not isinstance(later, ToolMessage):
+                    break
+                answers.setdefault(later.tool_call_id, later)
+            pairs.extend(
+                (call, answers[call.identifier])
+                for call in calls
+                if call.identifier in answers
+            )
+        return pairs
 
 
 _TStructured = TypeVar("_TStructured", bound=BaseModel)
@@ -123,7 +132,7 @@ class StructuredResponse(LLMResponse[_TStructured]):
             raise TypeError("Unexpected content type")
 
 
-class StringResponse(LLMResponse[list[ContentPart]]):
+class StringResponse(LLMResponse[list[UserPart]]):
     """
     A response object for text outputs from LLMs.
 
@@ -138,12 +147,10 @@ class StringResponse(LLMResponse[list[ContentPart]]):
 
     def __init__(
         self,
-        content: str | Sequence[ContentPart],
+        content: str | Sequence[UserPart],
         message_history: MessageHistory,
         *,
         finish_reason: str | None = None,
     ):
-        parts: list[ContentPart] = (
-            [content] if isinstance(content, str) else list(content)
-        )
+        parts: list[UserPart] = [content] if isinstance(content, str) else list(content)
         super().__init__(parts, message_history, finish_reason=finish_reason)

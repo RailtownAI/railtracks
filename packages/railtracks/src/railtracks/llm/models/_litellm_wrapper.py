@@ -18,6 +18,7 @@ from typing import (
     Iterable,
     List,
     Literal,
+    Sequence,
     Tuple,
     Type,
     TypeVar,
@@ -1150,7 +1151,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         return self._model_name
 
     def _to_litellm_content(
-        self, parts: List[ContentPart]
+        self, parts: Sequence[ContentPart]
     ) -> str | List[Dict[str, Any]]:
         """Build the litellm content for a message's text and attachments.
 
@@ -1212,12 +1213,13 @@ class LiteLLMWrapper(ModelBase, ABC):
         the simple dict format that litellm.completion expects.
         """
         base: Dict[str, Any] = {"role": msg.role}
+        tool_calls = msg.tool_calls
         # handle the special case where the message is a tool so we have to link it to the tool id.
         if isinstance(msg, ToolMessage):
             base["name"] = msg.name
             base["tool_call_id"] = msg.tool_call_id
             base["content"] = self._to_litellm_content(msg.content)
-        elif msg.tool_calls:
+        elif tool_calls:
             # Send back any text that came with the tool calls so the model sees
             # its own full turn on the next request.
             base["content"] = self._to_litellm_content(msg.content)
@@ -1229,7 +1231,7 @@ class LiteLLMWrapper(ModelBase, ABC):
                     id=tool_call.identifier,
                     type="function",
                 )
-                for tool_call in msg.tool_calls
+                for tool_call in tool_calls
             ]
             # Copy provider-specific metadata (e.g. Gemini thought_signature)
             # from the raw litellm message without returning it wholesale,

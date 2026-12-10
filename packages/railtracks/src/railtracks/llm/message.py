@@ -21,12 +21,14 @@ from typing import (
 from urllib import error as urllib_error
 from urllib.parse import urlparse
 
+from pydantic import BaseModel
+
 from .attachment_formats import (
     UNSUPPORTED_URL_EXTENSIONS,
     detect_mime,
     detect_mime_from_extension,
 )
-from .content import Content, ToolCall, ToolCalls, ToolResponse
+from .content import ToolCall, ToolCalls, ToolResponse
 from .context_injection_utils import ValueDict, fill_template
 from .encoding import (
     DEFAULT_MAX_DOWNLOAD_MB,
@@ -42,8 +44,6 @@ from .encoding import (
     redact_url,
     validate_max_mb,
 )
-
-_T = TypeVar("_T", bound=Content)
 
 Modality = Literal["image", "audio", "video", "document", "file"]
 """What an attachment holds. `document` is a PDF; `file` is any other non-media type."""
@@ -538,8 +538,17 @@ def _as_attachment(
     )
 
 
+UserPart = Union[str, Attachment]
+"""One part of a user or tool message's content: text or an attachment."""
+
 ContentPart = Union[str, Attachment, ToolCall]
 """One part of a message's content: text, an attachment, or a tool call (assistant only)."""
+
+Content = Union[Sequence[ContentPart], BaseModel]
+"""What a message or agent result holds: its parts in order, or structured output."""
+
+_T = TypeVar("_T", bound=Content)
+_P = TypeVar("_P", bound=ContentPart)
 
 _PART_TYPES = (str, Attachment, ToolCall)
 
@@ -587,9 +596,7 @@ def _to_parts(
 
 
 def _parts_of(content: object) -> list[ContentPart] | None:
-    """Return `content` as parts when it is text or a list of parts, else None."""
-    if isinstance(content, str):
-        return [content]
+    """Return `content` as parts when it is a list of parts, else None."""
     if isinstance(content, list) and all(
         isinstance(part, _PART_TYPES) for part in content
     ):
@@ -597,7 +604,7 @@ def _parts_of(content: object) -> list[ContentPart] | None:
     return None
 
 
-def _render_parts(parts: list[ContentPart]) -> str:
+def _render_parts(parts: Sequence[ContentPart]) -> str:
     """Render parts one per line: text as is, tool calls as `name(arguments)`, attachments by repr."""
     return _TEXT_SEPARATOR.join(
         repr(part) if isinstance(part, Attachment) else str(part) for part in parts
@@ -693,13 +700,15 @@ class Message(Generic[_T, _TRole]):
         Args:
             content: The content of the message. It can take on any of the following types:
                 - list[ContentPart]: Text, attachments and tool calls, in order.
-                - str: Plain text, from a custom model.
+                - str: Plain text, stored as a one-part list.
                 - BaseModel: Structured output.
             role: The role of the message (assistant, user, system, tool, etc.).
         """
         assert isinstance(role, Role)
+        if isinstance(content, str):
+            content = cast(_T, [content])
         self.validate_content(content)
-        self._content = content
+        self._content: _T = content
         self._role = role
 
     @classmethod
@@ -708,7 +717,12 @@ class Message(Generic[_T, _TRole]):
 
     @property
     def content(self) -> _T:
-        """Collects the content of the message."""
+        """The message's parts in order, or its structured output.
+
+        A list of parts is returned as a copy, so changing it leaves the message as it is.
+        """
+        if isinstance(self._content, list):
+            return cast(_T, list(self._content))
         return self._content
 
     @property
@@ -727,9 +741,9 @@ class Message(Generic[_T, _TRole]):
         return content_attachments(self._content)
 
     def __str__(self):
-        parts = _parts_of(self.content)
-        if parts is None or isinstance(self.content, str):
-            return f"{self.role.value}: {self.content}"
+        parts = _parts_of(self._content)
+        if parts is None:
+            return f"{self.role.value}: {self._content}"
         return f"{self.role.value}: {_render_parts(parts)}"
 
     def __repr__(self):
@@ -738,28 +752,28 @@ class Message(Generic[_T, _TRole]):
     def encode(self) -> dict[str, Any]:
         return {
             "role": self.role.value,
-            "content": encode_content(self.content),
+            "content": encode_content(self._content),
         }
 
     @property
     def tool_calls(self) -> list[ToolCall]:
         """Copies of the tool calls in the message's content, in order; empty when there are none."""
-        parts = _parts_of(self.content) or []
+        parts = _parts_of(self._content) or []
         return [deepcopy(part) for part in parts if isinstance(part, ToolCall)]
 
 
-class _PromptMessage(Message[list[ContentPart], _TRole], Generic[_TRole]):
+class _PromptMessage(Message[list[_P], _TRole], Generic[_P, _TRole]):
     """A message whose text parts are prompt templates (user and system messages)."""
 
     def fill_prompt(self, value_dict: ValueDict) -> None:
         """Fill `{key}` placeholders in the text parts, leaving attachments in place."""
         self._content = [
-            fill_template(part, value_dict) if isinstance(part, str) else part
+            cast(_P, fill_template(part, value_dict)) if isinstance(part, str) else part
             for part in self._content
         ]
 
 
-class UserMessage(_PromptMessage[Role.user]):
+class UserMessage(_PromptMessage[UserPart, Role.user]):
     """
     A message from the user: text and attachments, in order.
 
@@ -802,13 +816,16 @@ class UserMessage(_PromptMessage[Role.user]):
 
     def __init__(
         self,
-        content: str | Attachment | Sequence[ContentPart] | None = None,
+        content: str | Attachment | Sequence[UserPart] | None = None,
         attachment: AttachmentInput | Sequence[AttachmentInput] | None = None,
         trust_urls: bool = False,
         attachment_timeout: float = 10.0,
         attachment_max_mb: float = DEFAULT_MAX_DOWNLOAD_MB,
     ):
-        parts = [] if content is None else _to_parts(content, owner="UserMessage")
+        parts = cast(
+            list[UserPart],
+            [] if content is None else _to_parts(content, owner="UserMessage"),
+        )
         if attachment is not None:
             items = (
                 [attachment]
@@ -857,7 +874,7 @@ class UserMessage(_PromptMessage[Role.user]):
         if not self.attachments:
             return self.encode()
         parts: list[dict[str, Any]] = []
-        for part in self.content:
+        for part in self._content:
             if isinstance(part, Attachment):
                 parts.append(part.to_event_record(media))
             elif isinstance(part, str):
@@ -865,7 +882,7 @@ class UserMessage(_PromptMessage[Role.user]):
         return {"role": self.role.value, "content": parts}
 
 
-class SystemMessage(_PromptMessage[Role.system]):
+class SystemMessage(_PromptMessage[str, Role.system]):
     """
     The instructions for the model.
 
@@ -881,7 +898,9 @@ class SystemMessage(_PromptMessage[Role.system]):
 
     def __init__(self, content: str | Sequence[str]):
         super().__init__(
-            content=_to_parts(content, owner="SystemMessage", allowed=(str,)),
+            content=cast(
+                list[str], _to_parts(content, owner="SystemMessage", allowed=(str,))
+            ),
             role=Role.system,
         )
 
@@ -970,7 +989,7 @@ class AssistantMessage(Message[_T, Role.assistant], Generic[_T]):
         return encoded
 
 
-class ToolMessage(Message[list[ContentPart], Role.tool]):
+class ToolMessage(Message[list[UserPart], Role.tool]):
     """
     A tool's answer to one tool call.
 
@@ -987,12 +1006,25 @@ class ToolMessage(Message[list[ContentPart], Role.tool]):
             `tool_call_id` or `name` is missing.
     """
 
+    @overload
     def __init__(
         self,
-        content: str | Attachment | Sequence[str | Attachment] | ToolResponse,
+        content: str | Attachment | Sequence[UserPart],
+        *,
+        tool_call_id: str,
+        name: str,
+    ) -> None: ...
+
+    @overload
+    def __init__(self, content: ToolResponse) -> None: ...
+
+    def __init__(
+        self,
+        content: str | Attachment | Sequence[UserPart] | ToolResponse,
+        *,
         tool_call_id: str | None = None,
         name: str | None = None,
-    ):
+    ) -> None:
         if isinstance(content, ToolResponse):
             warnings.warn(
                 "ToolMessage(ToolResponse(...)) is deprecated and will be removed; use "
@@ -1008,7 +1040,8 @@ class ToolMessage(Message[list[ContentPart], Role.tool]):
         if tool_call_id is None or name is None:
             raise TypeError("ToolMessage needs tool_call_id and name.")
         super().__init__(
-            content=_to_parts(content, owner="ToolMessage"), role=Role.tool
+            content=cast(list[UserPart], _to_parts(content, owner="ToolMessage")),
+            role=Role.tool,
         )
         self.tool_call_id = tool_call_id
         self.name = name
@@ -1036,7 +1069,7 @@ class ToolMessage(Message[list[ContentPart], Role.tool]):
         return self.text
 
     def __str__(self):
-        return f"{self.role.value}: {self.name} -> {_render_parts(self.content)}"
+        return f"{self.role.value}: {self.name} -> {_render_parts(self._content)}"
 
     def encode(self) -> dict[str, Any]:
         return {
@@ -1044,6 +1077,6 @@ class ToolMessage(Message[list[ContentPart], Role.tool]):
             "content": {
                 "identifier": self.tool_call_id,
                 "name": self.name,
-                "result": encode_content(self.content),
+                "result": encode_content(self._content),
             },
         }

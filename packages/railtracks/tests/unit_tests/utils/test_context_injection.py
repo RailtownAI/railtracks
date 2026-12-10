@@ -153,7 +153,7 @@ def test_inject_values_ignores_other_roles():
     value_dict = ValueDict({"name": "Alice"})
 
     result = context_injection.inject_values(history, value_dict)
-    assert result[0].content == "Hello, {name}!"
+    assert result[0].content == ["Hello, {name}!"]
 
 
 def test_inject_values_ignores_non_string_content():

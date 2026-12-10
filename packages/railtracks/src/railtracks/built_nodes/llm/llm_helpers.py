@@ -5,6 +5,7 @@ from typing import (
     Callable,
     Literal,
     Protocol,
+    TypeGuard,
     TypeVar,
     Union,
     cast,
@@ -34,11 +35,11 @@ from railtracks.llm.history import MessageHistory
 from railtracks.llm.message import (
     AssistantMessage,
     Attachment,
-    ContentPart,
     Message,
     SystemMessage,
     ToolMessage,
     UserMessage,
+    UserPart,
 )
 from railtracks.llm.models._litellm_wrapper import classify_provider_error
 from railtracks.llm.response import INCOMPLETE_FINISH_REASONS, Response
@@ -54,6 +55,13 @@ UserInput = Union[
 ]
 """What an agent accepts: text, a message, a history, a list of messages, or a list of
 text and attachments. A list may not mix messages with text or attachments."""
+
+
+def is_sequence_input(value: object) -> TypeGuard[Sequence[object]]:
+    """Return whether an agent input is a sequence of items (a list, tuple or the like), not text."""
+    return isinstance(value, Sequence) and not isinstance(
+        value, (str, bytes, bytearray)
+    )
 
 
 class StringLLMInvoke(Protocol):
@@ -356,7 +364,7 @@ def process_message(
 
     if len(tool_calls) > 0:
         return "Tool"
-    elif isinstance(content, str) or (content and isinstance(content, list)):
+    elif content and isinstance(content, list):
         return "Content"
     elif schema is not None and isinstance(content, schema):
         return "Structured"
@@ -426,14 +434,12 @@ def create_message_history(
         message_history = MessageHistory([user_input])
     elif isinstance(user_input, str):
         message_history = MessageHistory([UserMessage(user_input)])
-    elif isinstance(user_input, (list, tuple)):
+    elif is_sequence_input(user_input):
         items: list[object] = list(user_input)
         if all(isinstance(msg, Message) for msg in items):
             message_history = MessageHistory(cast(list[Message], items))
         elif all(isinstance(part, (str, Attachment)) for part in items):
-            message_history = MessageHistory(
-                [UserMessage(cast(list[ContentPart], items))]
-            )
+            message_history = MessageHistory([UserMessage(cast(list[UserPart], items))])
         else:
             raise ValueError(
                 "A list input must hold only Messages, or only text and Attachments."
@@ -479,6 +485,9 @@ def prepare_string_response(
         "Content of the last message must be text and attachments to be returned as is"
     )
 
+    # A final reply carries no tool calls: the tool loop only ends on a turn without them.
     return StringResponse(
-        content=content, message_history=message_history, finish_reason=finish_reason
+        content=cast(list[UserPart], content),
+        message_history=message_history,
+        finish_reason=finish_reason,
     )

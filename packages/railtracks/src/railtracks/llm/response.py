@@ -2,9 +2,7 @@ from typing import Literal, TypeVar
 
 from pydantic import BaseModel
 
-from railtracks.llm.content import Content
-
-from .message import Attachment, Message, Role
+from .message import Attachment, Content, Message, Role
 
 # litellm `finish_reason` values (normalized to OpenAI's) meaning the model stopped before
 # finishing its reply, mapped to the cause named in logs and errors.

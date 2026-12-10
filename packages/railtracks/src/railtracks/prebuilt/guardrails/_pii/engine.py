@@ -154,7 +154,7 @@ class PIIEngine:
 
         Each text part is redacted on its own, so record offsets refer to that part.
         Attachments and tool calls stay where they are, and structured output is left
-        as it is.
+        as it is. Tool call arguments are not scanned.
 
         Args:
             message: The message to scan.
@@ -164,19 +164,15 @@ class PIIEngine:
             no records when nothing was redacted.
         """
         content = message.content
-        if isinstance(content, str):
-            redacted, records = self.redact(content)
-            new_content: str | list[ContentPart] = redacted
-        elif isinstance(content, list):
-            records = []
-            new_content = []
-            for part in content:
-                if isinstance(part, str):
-                    part, part_records = self.redact(part)
-                    records.extend(part_records)
-                new_content.append(part)
-        else:
+        if not isinstance(content, list):
             return message, []
+        records: list[RedactionRecord] = []
+        new_content: list[ContentPart] = []
+        for part in content:
+            if isinstance(part, str):
+                part, part_records = self.redact(part)
+                records.extend(part_records)
+            new_content.append(part)
         if not records:
             return message, []
         clone = deepcopy(message)

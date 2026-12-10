@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 import railtracks as rt
+from railtracks.built_nodes.llm.llm_helpers import create_message_history
 from railtracks.built_nodes.llm.response import StringResponse
 from railtracks.llm.history import MessageHistory
 from railtracks.llm.message import AssistantMessage, Message, Role, UserMessage
@@ -471,3 +472,24 @@ async def test_coupled_agent_keeps_the_callers_memory_handle():
         "second",
         "Processed: second",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_list_is_rejected_on_every_turn():
+    memory = ConversationMemory()
+
+    async def mock_node(user_input):
+        history = create_message_history(user_input)
+        history.append(AssistantMessage("ok"))
+        return StringResponse("ok", history)
+
+    wrapped = memory.wrap(mock_node)
+    mixed = [UserMessage("and"), "this"]
+
+    with rt.Session():
+        with pytest.raises(ValueError, match="only Messages"):
+            await wrapped(mixed)
+        await wrapped("Hello")
+        with pytest.raises(ValueError, match="only Messages"):
+            await wrapped(mixed)
+        assert [m.text for m in memory.get_history()] == ["Hello", "ok"]

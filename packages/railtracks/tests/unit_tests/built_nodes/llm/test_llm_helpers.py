@@ -6,6 +6,7 @@ formatting branches and its handling of missing or unknown arguments.
 from __future__ import annotations
 
 import re
+from collections import deque
 
 import litellm
 import pytest
@@ -524,3 +525,14 @@ async def test_run_tools_preserves_reasoning_and_isolates_history(monkeypatch):
     assert appended.reasoning_content == "use the tool"
     assert appended.thinking_blocks == blocks
     assert appended.raw_litellm_message == {"raw": "msg"}
+
+
+def test_any_sequence_input_works_like_a_list():
+    history = llm_helpers.create_message_history(deque(["Look:", "here"]))
+
+    assert [m.content for m in history] == [["Look:", "here"]]
+
+
+def test_bytes_input_is_rejected():
+    with pytest.raises(ValueError, match="Invalid input type"):
+        llm_helpers.create_message_history(b"hi")  # type: ignore[arg-type]

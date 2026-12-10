@@ -271,10 +271,9 @@ def test_deprecated_tool_calls_and_tool_response_still_build_messages():
     assert (tool.content, tool.tool_call_id, tool.name) == (["42"], "1", "f")
 
 
-def test_content_helpers_accept_plain_strings(image):
-    assert content_text("plain") == "plain"
-    assert content_attachments("plain") == []
+def test_content_helpers_read_a_parts_list(image):
     assert content_text(["a", image, "b"]) == "a\nb"
+    assert content_attachments(["a", image, "b"]) == [image]
 
 
 # ================================== Response =================================
@@ -324,3 +323,18 @@ def test_length_count_matches_text_and_counts_tool_calls(image):
     assert message_char_count(parts) == len(content_text(parts))
     call = ToolCall(identifier="1", name="f", arguments={"x": 1})
     assert message_char_count(["hi", call]) == 2 + message_char_count([call])
+
+
+def test_content_is_a_copy_so_it_cannot_skip_validation():
+    message = UserMessage("hi")
+    message.content.append(ToolCall(identifier="c1", name="f", arguments={}))
+
+    assert message.content == ["hi"]
+    assert message.tool_calls == []
+
+
+def test_base_message_stores_text_as_one_part():
+    message = Message(role=Role.assistant, content="hi")
+
+    assert message.content == ["hi"]
+    assert message.text == "hi"

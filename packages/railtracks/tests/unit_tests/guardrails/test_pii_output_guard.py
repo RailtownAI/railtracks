@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from railtracks.guardrails.core.decision import GuardrailAction
 from railtracks.guardrails.core.event import LLMGuardrailEvent, LLMGuardrailPhase
-from railtracks.llm import MessageHistory
+from railtracks.llm import MessageHistory, ToolCall
 from railtracks.llm.message import AssistantMessage, UserMessage
 from railtracks.prebuilt.guardrails import PIIRedactOutputGuard
 
@@ -88,3 +88,25 @@ class TestNonStringOutput:
         )
         decision = guard(event)
         assert decision.action == GuardrailAction.ALLOW
+
+
+class TestToolCallingTurn:
+    def test_redacts_the_spoken_text_and_keeps_the_call(
+        self, guard: PIIRedactOutputGuard
+    ) -> None:
+        call = ToolCall(
+            identifier="c1", name="send_email", arguments={"to": "alice@example.com"}
+        )
+        event = LLMGuardrailEvent(
+            phase=LLMGuardrailPhase.OUTPUT,
+            messages=MessageHistory([UserMessage("hi")]),
+            output_message=AssistantMessage(["Emailing alice@example.com now.", call]),
+        )
+
+        decision = guard(event)
+
+        assert decision.action == GuardrailAction.TRANSFORM
+        assert decision.output_message is not None
+        assert decision.output_message.text == "Emailing [EMAIL_ADDRESS] now."
+        # Tool call arguments are not scanned, so the call goes through unchanged.
+        assert decision.output_message.tool_calls == [call]
