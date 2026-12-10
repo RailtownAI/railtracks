@@ -119,6 +119,7 @@ async def _llm_observe(
         total_cost=response.message_info.total_cost,
         system_fingerprint=response.message_info.system_fingerprint,
         latency=response.message_info.latency,
+        finish_reason=response.message_info.finish_reason,
     )
     await emit(event)
     return response

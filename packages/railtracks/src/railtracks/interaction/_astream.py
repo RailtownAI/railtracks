@@ -358,7 +358,7 @@ def astream(
         if not is_context_present():
             from railtracks import Session  # lazy import to avoid a circular import
 
-            session = Session()
+            session = Session(_internal_creation=True)
 
     def _close() -> None:
         nonlocal session

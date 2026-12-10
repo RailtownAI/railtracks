@@ -53,7 +53,7 @@ from ..message import (
     UserMessage,
 )
 from ..model import ModelBase
-from ..response import MessageInfo, Response
+from ..response import INCOMPLETE_FINISH_REASONS, MessageInfo, Response
 from ..retries import RetryApproach
 from ..tools import Tool
 from ..tools.parameters import Parameter
@@ -80,13 +80,6 @@ _TBaseModel = TypeVar("_TBaseModel", bound=BaseModel)
 # `_bridge_sync_stream` / `_pump_sync_stream`). A dedicated object avoids colliding with any
 # legitimate streamed value.
 _STREAM_DONE = object()
-
-# litellm `finish_reason` values (normalized to OpenAI's) meaning the model stopped before
-# finishing its reply, mapped to the cause logged for it.
-_INCOMPLETE_FINISH_REASONS: Dict[str, str] = {
-    "length": "was cut off at the output token limit",
-    "content_filter": "was stopped by the provider's content filter",
-}
 
 # Dropped unsupported parameters from the request to the model.
 litellm.drop_params = True
@@ -309,7 +302,7 @@ def _log_incomplete_finish(finish_reason: str | None, model_name: str) -> None:
         finish_reason: The `finish_reason` litellm reported for the turn, if any.
         model_name: The model that produced the reply, named in the log.
     """
-    cause = _INCOMPLETE_FINISH_REASONS.get(finish_reason or "")
+    cause = INCOMPLETE_FINISH_REASONS.get(finish_reason or "")
     if cause is not None:
         logger.error(
             "The reply from %s %s (finish_reason=%r) and may be incomplete.",
@@ -333,9 +326,26 @@ def _reply_text(content: str | None, finish_reason: str | None) -> str | None:
     Returns:
         `content` unchanged, or `None` if it is empty and the turn ended early.
     """
-    if not content and finish_reason in _INCOMPLETE_FINISH_REASONS:
+    if not content and finish_reason in INCOMPLETE_FINISH_REASONS:
         return None
     return content
+
+
+def _check_structured_finish(finish_reason: str | None) -> None:
+    """Raise when a structured reply ended early, since its JSON is likely incomplete.
+
+    Args:
+        finish_reason: The `finish_reason` litellm reported for the turn, if any.
+
+    Raises:
+        ModelError: If `finish_reason` shows the model stopped before finishing.
+    """
+    cause = INCOMPLETE_FINISH_REASONS.get(finish_reason or "")
+    if cause is not None:
+        raise ModelError(
+            reason=f"The structured reply {cause} (finish_reason={finish_reason!r}), "
+            "so it cannot be parsed into the output schema."
+        )
 
 
 def _echo_reasoning(base: Dict[str, Any], msg: Message) -> None:
@@ -822,11 +832,14 @@ class LiteLLMWrapper(ModelBase, ABC):
         This function handles the normalization of the different response `content` types.
         Any `reasoning_content`/`thinking_blocks` accumulated from the stream are attached
         to the built assistant message. A plain reply with no text whose `finish_reason`
-        shows it ended early gets `None` content, as the non-streaming paths do.
+        shows it ended early gets `None` content, as the non-streaming paths do, and a
+        structured one raises `ModelError` instead of failing to parse.
         """
+        message_info.finish_reason = finish_reason
         structured_response: BaseModel | None = None
 
         if output_schema is not None:
+            _check_structured_finish(finish_reason)
             structured_response = output_schema(**json.loads(accumulated_content))
 
         if structured_response is not None:
@@ -985,6 +998,7 @@ class LiteLLMWrapper(ModelBase, ABC):
     def _chat_handle_base(self, raw: ModelResponse, info: MessageInfo):
         message = raw["choices"][0]["message"]
         finish_reason = raw.choices[0].finish_reason
+        info.finish_reason = finish_reason
         _log_incomplete_finish(finish_reason, self._model_name)
         assistant_msg = _attach_reasoning(
             AssistantMessage(content=_reply_text(message["content"], finish_reason)),
@@ -999,7 +1013,10 @@ class LiteLLMWrapper(ModelBase, ABC):
         schema: Type[BaseModel],
     ) -> Response:
         message = raw["choices"][0]["message"]
-        _log_incomplete_finish(raw.choices[0].finish_reason, self._model_name)
+        finish_reason = raw.choices[0].finish_reason
+        info.finish_reason = finish_reason
+        _log_incomplete_finish(finish_reason, self._model_name)
+        _check_structured_finish(finish_reason)
         parsed = schema(**json.loads(message["content"]))
         assistant_msg = _attach_reasoning(AssistantMessage(content=parsed), message)
         return Response(message=assistant_msg, message_info=info)
@@ -1011,6 +1028,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         Handle the response from litellm.completion when using tools.
         """
         choice = raw.choices[0]
+        info.finish_reason = choice.finish_reason
         _log_incomplete_finish(choice.finish_reason, self._model_name)
 
         if not choice.message.tool_calls:
