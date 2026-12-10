@@ -80,6 +80,24 @@ By default the coupled node keeps the original's name, so the two look the same 
 
 The new name is also the node's tool name (made provider-safe, so `"Logged Agent"` becomes `Logged_Agent`), and an agent without a manifest uses it in its tool description. This lets an agent and its coupled variant both be tools of the same parent agent; without `name=`, they would share a tool name and the parent would raise `NodeCreationError`. A manifest's description and parameters are kept as they are. `name=` also works without any middleware, and on a `function_node`.
 
+### Attaching to every tool in a list
+`couple` takes one node at a time, so to cover a whole list of tools, such as the tools a [prebuilt toolset](../tools/prebuilt/overview.md) returns, couple each one as you pass it to the agent:
+
+```python
+--8<-- "docs/scripts/middleware.py:couple_toolset_demo"
+```
+
+Every tool gets the same middleware instance, so a stateful one is shared across the set: a [`MaxCalls`](prebuilt/list/max_calls.md) budget passed this way caps the toolset as a whole, not each tool. Create the instance inside the comprehension to give each tool its own, or couple tools one by one when they need different middleware.
+
+## What a node's middleware covers
+Middleware wraps exactly one node's call. When an agent calls a tool, the tool runs while the agent's middleware is still open, but that middleware does not wrap the tool call:
+
+- **It never sees the tool's arguments or result.** It sees only the agent's own input and final response.
+- **It never sees a tool's error.** When a tool raises, the agent catches the exception, sends the model the text `There was an error during tool execution: ...` as the tool result, and carries on. The agent's middleware sees an error only if the agent itself fails.
+- **It cannot pass Python context variables to the tool.** The tool runs in its own task, so a value the agent's middleware sets on a `contextvars.ContextVar` is not visible inside the tool. Share run-wide values through [`rt.context`](../../advanced/context.md) instead, which every node in the run can read.
+
+To act on each tool call (to log it, retry it, or react to its errors), attach the middleware to the tools themselves, as shown in [Attaching to every tool in a list](#attaching-to-every-tool-in-a-list).
+
 ## Middleware Ordering
 A common question when working with middleware is how the ordering is determined. Our API is designed to be as simple as possible: every time you add a middleware to a node, it is added as the outermost layer.
 

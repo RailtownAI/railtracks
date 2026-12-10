@@ -33,7 +33,7 @@ from railtracks.llm.content import ToolResponse
 from railtracks.llm.history import MessageHistory
 from railtracks.llm.message import AssistantMessage, UserMessage
 from railtracks.llm.models._model_exception_base import ModelError, ModelNotFoundError
-from railtracks.llm.response import Response
+from railtracks.llm.response import MessageInfo, Response
 from railtracks.llm.tools.tool import Tool, ToolCreationError
 
 
@@ -268,8 +268,72 @@ async def test_response_without_text_content_raises_llmerror(monkeypatch):
     assert exc.value.message_history[-1].content == "hello"
 
 
+@pytest.mark.parametrize(
+    "finish_reason,cause",
+    [
+        ("length", "cut off at the output token limit"),
+        ("content_filter", "stopped by the provider's content filter"),
+    ],
+)
+def test_empty_early_stop_names_its_cause(finish_reason, cause):
+    response = Response(
+        message=AssistantMessage(content=None),
+        message_info=MessageInfo(finish_reason=finish_reason),
+    )
+
+    with pytest.raises(LLMError) as exc:
+        llm_helpers.process_message(
+            response, None, message_history=MessageHistory([UserMessage("hi")])
+        )
+
+    assert cause in exc.value.reason
+    assert repr(finish_reason) in exc.value.reason
+    assert "audio" not in exc.value.reason
+
+
+def test_empty_reply_without_early_stop_keeps_the_general_reason():
+    response = Response(
+        message=AssistantMessage(content=None),
+        message_info=MessageInfo(finish_reason="stop"),
+    )
+
+    with pytest.raises(LLMError, match="audio or images"):
+        llm_helpers.process_message(
+            response, None, message_history=MessageHistory([UserMessage("hi")])
+        )
+
+
+@pytest.mark.parametrize("finish_reason", ["stop", "length", None])
+async def test_agent_result_carries_the_final_finish_reason(monkeypatch, finish_reason):
+    response = Response(
+        message=AssistantMessage(content="partial"),
+        message_info=MessageInfo(finish_reason=finish_reason),
+    )
+    monkeypatch.setattr(llm_helpers, "ModelInvoker", _invoker_returning(response))
+    invoke = llm_helpers.llm_invoke_factory(object(), None)
+
+    result = await invoke(_FakeNode(), "hello")
+
+    assert result.text == "partial"
+    assert result.finish_reason == finish_reason
+
+
 class _Answer(BaseModel):
     text: str
+
+
+async def test_structured_agent_result_carries_the_finish_reason(monkeypatch):
+    response = Response(
+        message=AssistantMessage(content=_Answer(text="ok")),
+        message_info=MessageInfo(finish_reason="stop"),
+    )
+    monkeypatch.setattr(llm_helpers, "ModelInvoker", _invoker_returning(response))
+    invoke = llm_helpers.llm_invoke_factory(object(), None, schema=_Answer)
+
+    result = await invoke(_FakeNode(), "hello")
+
+    assert result.structured == _Answer(text="ok")
+    assert result.finish_reason == "stop"
 
 
 @pytest.mark.parametrize(

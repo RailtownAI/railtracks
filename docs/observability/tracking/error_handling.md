@@ -59,9 +59,13 @@ You only see these when calling a model **directly**. Inside a node they are tra
 | `ProviderError` (anything else) | `LLMError` |
 | `ToolCreationError` | `NodeInvocationError` with `fatal=True` |
 
-A reply the node cannot use, such as one with no text and no tool calls (cut off or filtered before any text, or audio or images only), also surfaces as `LLMError`, with `message_history` attached.
+A reply the node cannot use, such as one with no text and no tool calls (cut off or filtered before any text, or audio or images only), also surfaces as `LLMError`, with `message_history` attached. Its `reason` names the cause when the provider reported one. A structured-output reply that ends early raises `LLMError` too, rather than failing to parse its incomplete JSON.
 
-A reply that ends early but carries some text is returned as that text, so it may be incomplete. This happens when the model hits the output token limit (`finish_reason="length"`) or the provider's content filter stops it (`finish_reason="content_filter"`). Check the finish reason when completeness matters: Railtracks logs it as an error on the `RT.litellm_wrapper` logger, since the returned `Response` does not carry it.
+A reply that ends early but carries some text is returned as that text, so it may be incomplete. This happens when the model hits the output token limit (`finish_reason="length"`) or the provider's content filter stops it (`finish_reason="content_filter"`). Check the finish reason when completeness matters: an agent's result carries its final turn's value as `result.finish_reason`, a direct model call's `Response` carries it as `response.finish_reason`, and each `llm.response` event records it. litellm normalizes the value to OpenAI's terms for every provider, so check for `"length"` rather than, say, Anthropic's `"max_tokens"`. Railtracks also logs an early stop as an error on the `RT.litellm_wrapper` logger.
+
+```python
+--8<-- "docs/scripts/error_handling.py:finish_reason"
+```
 
 You never have to unwrap anything to find out *what* went wrong: an exhausted retry of timeouts arrives as an `LLMTimeoutError`, whether or not a retry approach was configured.
 

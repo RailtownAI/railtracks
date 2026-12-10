@@ -5,3 +5,5 @@ Railtracks provides a set of built-in tools that help you skip the engineering p
 - [To Do Tool](todos.md): A tool for your agent to track and plan out todo's. This tool allows your agent to create, manage, and persist to do items across interactions.
 - [Key-Value Memory Tool](key_value_memory.md): A tool for your agent to remember facts under keys and recall them later. Supports listing, substring search, and optional persistence across runs.
 - [Web Search Tool](websearch.md): A tool for your agent to search the live web and fetch clean page content. Search and fetch backends are both swappable.
+
+The tools a toolset returns come without middleware. To add some, such as logging or retries, see [Attaching to every tool in a list](../../middleware/overview.md#attaching-to-every-tool-in-a-list).

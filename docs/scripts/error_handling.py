@@ -222,3 +222,16 @@ async def summarise(user_input: str) -> str:
 
 
 # --8<-- [end: custom_node]
+
+# --8<-- [start: finish_reason]
+summarizer = rt.agent_node(
+    name="Summarizer",
+    llm=rt.llm.OpenAILLM("gpt-6-luna"),
+    system_message="Summarise the document you are given.",
+)
+flow = rt.Flow(name="Summarize", entry_point=summarizer)
+
+result = flow.invoke("Summarise this document")
+if result.finish_reason in ("length", "content_filter"):
+    logger.warning("The summary may be incomplete (%s)", result.finish_reason)
+# --8<-- [end: finish_reason]
