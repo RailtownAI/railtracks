@@ -4,17 +4,14 @@ name = "railtracks-workspace"
 version = "0.0.0"
 description = "Root workspace for dev tools and workspace packages"
 readme = "README.md"
-requires-python = ">=3.11"
+# soupsieve >= 4.0.0 (docs group) requires Python >= 3.11.5; constraining the
+# workspace avoids split-resolving vulnerable soupsieve 2.x while keeping the
+# published railtracks package at requires-python = ">=3.11".
+requires-python = ">=3.11.5"
 dependencies = [
     "railtracks",
 ]
 
-
-[tool.uv]
-# soupsieve >= 3.0.2 (docs group) requires Python >= 3.11.5; constraining the
-# lock environment avoids split-resolving vulnerable soupsieve 2.x while keeping
-# the published railtracks package at requires-python = ">=3.11".
-environments = ["python_full_version >= '3.11.5'"]
 
 [tool.uv.sources]
 railtracks = { workspace = true }
