@@ -9,40 +9,51 @@ from subprocess import CompletedProcess
 from unittest.mock import Mock, call, patch
 
 from notify_closed_prs import notify_closed_prs
-from sync_waiting_on_author import TIMELINE_QUERY, sync_waiting_on_author
+from sync_waiting_on_author import ACTIVE_REVIEWS_QUERY, sync_waiting_on_author
 from triage_github import GitHub, JsonObject
 
 REPOSITORY = "RailtownAI/railtracks"
 WAITING = "status:waiting-on-author"
 STALE = "status:stale"
 REVIEW_TIME = "2026-12-07T12:00:00Z"
+HEAD = "4a0f1c9de2b7"
+EARLIER_HEAD = "9f3b7e1a0c45"
 ACTIVE_REVIEW = {
-    "id": "active",
     "state": "CHANGES_REQUESTED",
     "submittedAt": REVIEW_TIME,
+    "commit": {"oid": HEAD},
 }
-MAINTAINER_REVIEW = {"id": "active", "author": {"login": "maintainer"}}
 CONTRIBUTOR = {"login": "contributor"}
 NOW = datetime.fromisoformat("2026-12-08T12:00:00Z")
+
+
+def open_pr(
+    number: int, *, labels: tuple[str, ...] = (), head: str = HEAD
+) -> JsonObject:
+    return {
+        "number": number,
+        "author": CONTRIBUTOR,
+        "isDraft": False,
+        "reviewDecision": "CHANGES_REQUESTED",
+        "headRefOid": head,
+        "labels": {"nodes": [{"name": label} for label in labels]},
+    }
 
 
 def mock_sync(
     *,
     labels: tuple[str, ...] = (),
     reviews: tuple[JsonObject, ...] = (ACTIVE_REVIEW,),
-    timeline: tuple[JsonObject, ...] = (MAINTAINER_REVIEW,),
-    comments: tuple[JsonObject, ...] = (),
+    comments: dict[str, tuple[JsonObject, ...]] | None = None,
+    head: str = HEAD,
 ) -> Mock:
-    pr = {
-        "number": 1,
-        "author": CONTRIBUTOR,
-        "isDraft": False,
-        "reviewDecision": "CHANGES_REQUESTED",
-        "labels": {"nodes": [{"name": label} for label in labels]},
-    }
+    by_path = comments or {}
     github = Mock(spec=GitHub)
-    github.graphql_nodes.side_effect = (iter([pr]), iter(reviews), reversed(timeline))
-    github.comments.return_value = iter(comments)
+    github.graphql_nodes.side_effect = (
+        iter([open_pr(1, labels=labels, head=head)]),
+        iter(reviews),
+    )
+    github.comments.side_effect = lambda path, **_: iter(by_path.get(path, ()))
     return github
 
 
@@ -85,29 +96,74 @@ class TriageTests(unittest.TestCase):
     def test_review_thread_reply_clears_both_labels(self) -> None:
         github = mock_sync(
             labels=(WAITING, STALE),
-            comments=(
-                {
-                    "user": CONTRIBUTOR,
-                    "in_reply_to_id": 123,
-                    "created_at": "2026-12-07T12:30:00Z",
-                },
-            ),
+            comments={
+                "pulls/1": (
+                    {
+                        "user": CONTRIBUTOR,
+                        "in_reply_to_id": 123,
+                        "created_at": "2026-12-07T12:30:00Z",
+                    },
+                )
+            },
         )
 
         sync_waiting_on_author(github)
 
-        github.comments.assert_called_once_with("pulls/1", since=REVIEW_TIME)
+        self.assertEqual(
+            github.comments.call_args_list,
+            [
+                call("issues/1", since=REVIEW_TIME),
+                call("pulls/1", since=REVIEW_TIME),
+            ],
+        )
         self.assertEqual(
             github.remove_label.call_args_list, [call(1, WAITING), call(1, STALE)]
         )
 
     def test_editing_a_comment_created_before_the_review_is_not_a_reply(self) -> None:
         github = mock_sync(
-            comments=(
+            comments={
+                "issues/1": (
+                    {
+                        "user": CONTRIBUTOR,
+                        "created_at": "2026-12-07T11:00:00Z",
+                        "updated_at": "2026-12-07T12:30:00Z",
+                    },
+                )
+            }
+        )
+
+        sync_waiting_on_author(github)
+
+        github.add_label.assert_called_once_with(1, WAITING)
+
+    def test_a_push_after_the_change_request_clears_both_labels(self) -> None:
+        github = mock_sync(
+            labels=(WAITING, STALE),
+            reviews=(
                 {
-                    "user": CONTRIBUTOR,
-                    "created_at": "2026-12-07T11:00:00Z",
-                    "updated_at": "2026-12-07T12:30:00Z",
+                    "state": "CHANGES_REQUESTED",
+                    "submittedAt": REVIEW_TIME,
+                    "commit": {"oid": EARLIER_HEAD},
+                },
+            ),
+        )
+
+        sync_waiting_on_author(github)
+
+        self.assertEqual(
+            github.remove_label.call_args_list, [call(1, WAITING), call(1, STALE)]
+        )
+        github.comments.assert_not_called()
+
+    def test_an_approval_does_not_clear_another_reviewers_request(self) -> None:
+        github = mock_sync(
+            reviews=(
+                ACTIVE_REVIEW,
+                {
+                    "state": "APPROVED",
+                    "submittedAt": "2026-12-07T13:00:00Z",
+                    "commit": {"oid": HEAD},
                 },
             )
         )
@@ -116,24 +172,38 @@ class TriageTests(unittest.TestCase):
 
         github.add_label.assert_called_once_with(1, WAITING)
 
-    def test_later_approval_supersedes_the_same_reviewers_request(self) -> None:
+    def test_no_active_change_request_clears_the_labels(self) -> None:
         github = mock_sync(
+            labels=(WAITING,),
             reviews=(
-                ACTIVE_REVIEW,
-                {"id": "approval", "state": "APPROVED", "submittedAt": REVIEW_TIME},
-            ),
-            timeline=(
-                MAINTAINER_REVIEW,
-                {"author": CONTRIBUTOR},
-                {"id": "historical", "author": {"login": "other-maintainer"}},
-                {"id": "approval", "author": {"login": "other-maintainer"}},
+                {
+                    "state": "APPROVED",
+                    "submittedAt": REVIEW_TIME,
+                    "commit": {"oid": HEAD},
+                },
             ),
         )
 
         sync_waiting_on_author(github)
 
-        github.add_label.assert_not_called()
-        github.comments.assert_not_called()
+        github.remove_label.assert_called_once_with(1, WAITING)
+
+    def test_one_failing_pr_is_reported_without_stopping_the_others(self) -> None:
+        def graphql_nodes(_query: str, path: tuple[str, ...], **variables: int):
+            if path == ("pullRequests",):
+                return iter([open_pr(1), open_pr(2)])
+            if variables["number"] == 1:
+                raise RuntimeError("GitHub API request failed")
+            return iter([ACTIVE_REVIEW])
+
+        github = Mock(spec=GitHub)
+        github.graphql_nodes.side_effect = graphql_nodes
+        github.comments.side_effect = lambda *_, **__: iter(())
+
+        with self.assertRaises(SystemExit):
+            sync_waiting_on_author(github)
+
+        github.add_label.assert_called_once_with(2, WAITING)
 
     def test_notifier_skips_issues_in_other_repositories(self) -> None:
         issue = linked_issue(10, "other/repo")
@@ -172,10 +242,7 @@ class TriageTests(unittest.TestCase):
 
     def test_dry_run_skips_label_additions_removals_and_comments(self) -> None:
         add = mock_sync()
-        remove = mock_sync(
-            labels=(WAITING, STALE),
-            timeline=(MAINTAINER_REVIEW, {"author": CONTRIBUTOR}),
-        )
+        remove = mock_sync(labels=(WAITING, STALE), head=EARLIER_HEAD)
         notify = mock_notifier(closed_pr(1, "2026-12-08T10:00:00Z", linked_issue(10)))
 
         sync_waiting_on_author(add, dry_run=True)
@@ -189,35 +256,33 @@ class TriageTests(unittest.TestCase):
 
 class GitHubTests(unittest.TestCase):
     @patch("triage_github._gh")
-    def test_review_timeline_is_read_backwards_across_pages(self, gh: Mock) -> None:
+    def test_reviews_are_read_across_pages(self, gh: Mock) -> None:
         def response(nodes: list[JsonObject], cursor: str | None) -> str:
-            timeline = {
+            reviews = {
                 "nodes": nodes,
-                "pageInfo": {
-                    "hasPreviousPage": cursor is not None,
-                    "startCursor": cursor,
-                },
+                "pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor},
             }
-            return json.dumps(
-                {"data": {"repository": {"pullRequest": {"timelineItems": timeline}}}}
-            )
+            pull_request = {"latestOpinionatedReviews": reviews}
+            return json.dumps({"data": {"repository": {"pullRequest": pull_request}}})
 
         gh.side_effect = [
-            response([{"id": "newer"}, {"id": "newest"}], "older"),
-            response([MAINTAINER_REVIEW], None),
+            response([{"state": "COMMENTED"}], "second-page"),
+            response([ACTIVE_REVIEW], None),
         ]
 
-        timeline = list(
+        reviews = list(
             GitHub(REPOSITORY).graphql_nodes(
-                TIMELINE_QUERY, ("pullRequest", "timelineItems"), reverse=True, number=1
+                ACTIVE_REVIEWS_QUERY,
+                ("pullRequest", "latestOpinionatedReviews"),
+                number=1,
             )
         )
 
         self.assertEqual(
-            [item["id"] for item in timeline], ["newest", "newer", "active"]
+            [review["state"] for review in reviews], ["COMMENTED", "CHANGES_REQUESTED"]
         )
         variables = [args.args[1]["variables"] for args in gh.call_args_list]
-        self.assertEqual([page["cursor"] for page in variables], [None, "older"])
+        self.assertEqual([page["cursor"] for page in variables], [None, "second-page"])
 
     @patch("triage_github._gh", return_value='[[{"id": 1}], [{"id": 2}]]')
     def test_comment_pages_are_flattened(self, gh: Mock) -> None:

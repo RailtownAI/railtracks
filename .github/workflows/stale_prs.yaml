@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Log what would be labelled, marked, closed, or notified without changing anything"
+        description: "Log what would be labelled, marked, closed, or notified. The stale preview reads labels as they are now, not as the sync step would leave them."
         required: false
         default: false
         type: boolean
@@ -50,8 +50,11 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: python .github/scripts/sync_waiting_on_author.py
 
+      # A sync that fails on one PR still leaves the rest correctly labelled, so the
+      # later steps run on what it did manage to reconcile.
       - id: stale
         name: Mark and close inactive PRs
+        if: ${{ !cancelled() }}
         uses: actions/stale@v11
         with:
           # Issues are handled by triage, not by this workflow.
@@ -88,6 +91,7 @@ jobs:
       # Covers both PRs closed above and PRs closed manually without merging,
       # avoiding pull_request_target (blocked by default on public repos).
       - name: Notify linked issues for closed unmerged PRs
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           TRACKING_LABEL: "kind:tracking"

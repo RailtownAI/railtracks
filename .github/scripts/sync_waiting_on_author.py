@@ -16,6 +16,7 @@ query($owner: String!, $repo: String!, $cursor: String) {
         number
         isDraft
         reviewDecision
+        headRefOid
         author { login }
         labels(first: 30) { nodes { name } }
       }
@@ -30,97 +31,61 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
     pullRequest(number: $number) {
       latestOpinionatedReviews(first: 100, after: $cursor, writersOnly: true) {
         pageInfo { hasNextPage endCursor }
-        nodes { id state submittedAt }
+        nodes { state submittedAt commit { oid } }
       }
     }
   }
 }
 """
-
-TIMELINE_QUERY = """
-query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
-  repository(owner: $owner, name: $repo) {
-    pullRequest(number: $number) {
-      timelineItems(
-        last: 100
-        before: $cursor
-        itemTypes: [
-          PULL_REQUEST_COMMIT
-          HEAD_REF_FORCE_PUSHED_EVENT
-          ISSUE_COMMENT
-          PULL_REQUEST_REVIEW
-        ]
-      ) {
-        pageInfo { hasPreviousPage startCursor }
-        nodes {
-          ... on PullRequestCommit {
-            commit {
-              author { user { login } }
-              committer { user { login } }
-            }
-          }
-          ... on HeadRefForcePushedEvent { actor { login } }
-          ... on IssueComment { author { login } }
-          ... on PullRequestReview { id author { login } }
-        }
-      }
-    }
-  }
-}
-"""
-
-
-def _is_author_event(item: JsonObject, login: str) -> bool:
-    commit = item.get("commit") or {}
-    accounts = (
-        item.get("author"),
-        item.get("actor"),
-        (commit.get("author") or {}).get("user"),
-        (commit.get("committer") or {}).get("user"),
-    )
-    return any(account and account["login"] == login for account in accounts)
 
 
 def _waiting_state(github: GitHub, pr: JsonObject) -> tuple[bool, str]:
+    """Report whether a PR is waiting on its author, and the reason."""
     if pr["isDraft"]:
         return False, "draft"
     if pr["reviewDecision"] != "CHANGES_REQUESTED":
         return False, "no changes requested"
 
     number = pr["number"]
-    login = pr["author"]["login"]
     reviews = github.graphql_nodes(
         ACTIVE_REVIEWS_QUERY, ("pullRequest", "latestOpinionatedReviews"), number=number
     )
-    requests = {
-        review["id"]: review["submittedAt"]
-        for review in reviews
-        if review["state"] == "CHANGES_REQUESTED"
-    }
+    requests = [review for review in reviews if review["state"] == "CHANGES_REQUESTED"]
     if not requests:
         return False, "no active maintainer change request"
 
-    # Timeline order puts commits in push order even when their dates are older.
-    for item in github.graphql_nodes(
-        TIMELINE_QUERY, ("pullRequest", "timelineItems"), reverse=True, number=number
-    ):
-        if item.get("id") in requests:
-            submitted_at = requests[item["id"]]
-            break
-        if _is_author_event(item, login):
-            return False, "no unanswered maintainer change request"
-    else:
-        return False, "no unanswered maintainer change request"
+    # A review records the commit it was written against, so a head that has moved
+    # on means the author pushed since. Timeline order is undocumented and commit
+    # dates are not push times, so neither of those can answer this.
+    submitted = [
+        review["submittedAt"]
+        for review in requests
+        if (review["commit"] or {}).get("oid") == pr["headRefOid"]
+    ]
+    if not submitted:
+        return False, "author pushed after the change request"
 
-    # Standalone review replies do not appear as separate timeline events.
-    review_time = datetime.fromisoformat(submitted_at)
-    comments = github.comments(f"pulls/{number}", since=submitted_at)
-    for comment in comments:
-        if (comment.get("user") or {}).get("login") == login and (
-            datetime.fromisoformat(comment["created_at"]) > review_time
-        ):
-            return False, "no unanswered maintainer change request"
+    latest = max(submitted)
+    review_time = datetime.fromisoformat(latest)
+    login = pr["author"]["login"]
+    # Conversation comments and review thread replies are separate endpoints.
+    for path in (f"issues/{number}", f"pulls/{number}"):
+        for comment in github.comments(path, since=latest):
+            if (comment.get("user") or {}).get("login") != login:
+                continue
+            if datetime.fromisoformat(comment["created_at"]) > review_time:
+                return False, "author replied after the change request"
     return True, "author has not replied"
+
+
+def _label_change(
+    waiting: bool, labels: set[str], waiting_label: str, stale_label: str
+) -> tuple[list[str], list[str]]:
+    """Return the labels to add and to remove so the PR matches its review state."""
+    if waiting:
+        return [waiting_label] if waiting_label not in labels else [], []
+    # Once the waiting label comes off, actions/stale skips the PR.
+    return [], [label for label in (waiting_label, stale_label) if label in labels]
 
 
 def sync_waiting_on_author(
@@ -134,35 +99,33 @@ def sync_waiting_on_author(
     """Reconcile waiting and stale labels on open PRs and report the changes."""
     prs = list(github.graphql_nodes(OPEN_PRS_QUERY, ("pullRequests",)))
     rows = []
+    failures = 0
     for pr in prs:
         labels = {label["name"] for label in pr["labels"]["nodes"]}
         if not pr["author"] or labels & exempt:
             continue
 
         number = pr["number"]
-        waiting, why = _waiting_state(github, pr)
-        if waiting and waiting_label not in labels:
-            action = f"add {waiting_label}"
-            if not dry_run:
-                github.add_label(number, waiting_label)
-        elif not waiting:
-            # Once the waiting label comes off, actions/stale skips the PR.
-            remove = [
-                label for label in (waiting_label, stale_label) if label in labels
-            ]
-            if not remove:
+        try:
+            waiting, why = _waiting_state(github, pr)
+            add, remove = _label_change(waiting, labels, waiting_label, stale_label)
+            if not (add or remove):
                 continue
-            action = f"remove {', '.join(remove)}"
+            action = f"add {', '.join(add)}" if add else f"remove {', '.join(remove)}"
             if not dry_run:
+                for label in add:
+                    github.add_label(number, label)
                 for label in remove:
                     github.remove_label(number, label)
-        else:
-            continue
+        except Exception as error:
+            # One unreachable PR must not stop the others from being triaged.
+            failures += 1
+            action, why = "failed", repr(error)
 
         print(f"{action} on #{number}: {why}")
         rows.append((f"#{number}", action, why))
 
-    print(f"Scanned {len(prs)} open PRs, {len(rows)} label change(s).")
+    print(f"Scanned {len(prs)} open PRs, {len(rows) - failures} label change(s).")
     write_summary(
         "Waiting-on-author sync (dry run)" if dry_run else "Waiting-on-author sync",
         f"Scanned **{len(prs)}** open PRs.",
@@ -170,6 +133,8 @@ def sync_waiting_on_author(
         rows,
         "No label changes needed.",
     )
+    if failures:
+        raise SystemExit(f"{failures} PR(s) could not be synced.")
 
 
 def main() -> None:
@@ -177,7 +142,7 @@ def main() -> None:
     sync_waiting_on_author(
         GitHub(env["GITHUB_REPOSITORY"]),
         waiting_label=env.get("WAITING_LABEL") or "status:waiting-on-author",
-        stale_label=env.get("STALE_LABEL", "status:stale"),
+        stale_label=env.get("STALE_LABEL") or "status:stale",
         exempt=frozenset(
             filter(None, map(str.strip, env.get("EXEMPT_LABELS", "").split(",")))
         ),

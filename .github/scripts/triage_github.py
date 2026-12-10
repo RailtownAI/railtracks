@@ -25,11 +25,9 @@ class GitHub:
         self,
         query: str,
         path: tuple[str, ...],
-        *,
-        reverse: bool = False,
         **variables: str | int,
     ) -> Iterator[JsonObject]:
-        """Read a paged repository connection in the requested direction."""
+        """Read every page of a repository connection."""
         cursor = None
         while True:
             payload = {
@@ -44,17 +42,11 @@ class GitHub:
             connection = json.loads(_gh(["graphql"], payload))["data"]["repository"]
             for key in path:
                 connection = connection[key]
-            nodes = connection["nodes"]
-            yield from reversed(nodes) if reverse else nodes
+            yield from connection["nodes"]
             page = connection["pageInfo"]
-            if reverse:
-                if not page["hasPreviousPage"]:
-                    return
-                cursor = page["startCursor"]
-            else:
-                if not page["hasNextPage"]:
-                    return
-                cursor = page["endCursor"]
+            if not page["hasNextPage"]:
+                return
+            cursor = page["endCursor"]
 
     def comments(self, path: str, **params: str) -> Iterator[JsonObject]:
         """Read all pages of comments from an issues or pulls endpoint."""
