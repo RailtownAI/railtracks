@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import uuid
 from copy import deepcopy
-from typing import Sequence
+from typing import Sequence, cast
 
+from railtracks.built_nodes.llm.llm_helpers import UserInput, create_message_history
 from railtracks.built_nodes.llm.response import LLMResponse
 from railtracks.context.central import is_context_present, safe_get_runner_context
 from railtracks.llm.history import MessageHistory
-from railtracks.llm.message import Message, UserMessage
+from railtracks.llm.message import Message, UserMessage, is_part_sequence
 from railtracks.middleware.core import Middleware
 
 
@@ -15,8 +16,9 @@ def _continues(existing: MessageHistory, candidate: Sequence[object]) -> bool:
     """Return whether ``candidate`` already opens with every message in ``existing``.
 
     ``Message`` defines no ``__eq__``, so comparing the two lists directly is an
-    identity check that fails the moment either side has been copied. Compare role
-    and content instead, short-circuiting on identity for the common case.
+    identity check that fails the moment either side has been copied. Compare role,
+    content and, for tool results, the call they answer, short-circuiting on
+    identity for the common case.
     """
     if len(candidate) < len(existing):
         return False
@@ -25,9 +27,19 @@ def _continues(existing: MessageHistory, candidate: Sequence[object]) -> bool:
             continue
         if not isinstance(incoming, Message):
             return False
-        if stored.role != incoming.role or stored.content != incoming.content:
+        if _identity(stored) != _identity(incoming):
             return False
     return True
+
+
+def _identity(message: Message) -> tuple[object, ...]:
+    """What makes two messages the same turn: role, content and any tool call link."""
+    return (
+        message.role,
+        message.content,
+        getattr(message, "tool_call_id", None),
+        getattr(message, "name", None),
+    )
 
 
 class ConversationMemory(Middleware):
@@ -103,26 +115,19 @@ class ConversationMemory(Middleware):
         return False, False, None
 
     def _append_to_history(self, history: MessageHistory, user_input: object) -> None:
-        if isinstance(user_input, str):
-            history.append(UserMessage(user_input))
-        elif isinstance(user_input, UserMessage):
-            history.append(user_input)
-        elif isinstance(user_input, (list, MessageHistory)):
-            for msg in user_input:
-                if isinstance(msg, Message):
-                    history.append(msg)
+        # The same rules as an agent's input on its first turn, so a mixed list raises.
+        if isinstance(user_input, (str, UserMessage)) or is_part_sequence(user_input):
+            history.extend(create_message_history(cast(UserInput, user_input)))
         else:
             history.append(UserMessage(str(user_input)))
 
     def _combine_history(
         self, existing: MessageHistory, user_input: object
     ) -> MessageHistory:
-        if isinstance(user_input, (list, MessageHistory)) and _continues(
-            existing, user_input
-        ):
+        if is_part_sequence(user_input) and _continues(existing, user_input):
             # The caller handed back history this middleware already holds, so the
             # input supersedes the stored copy rather than being appended to it.
-            combined = MessageHistory(deepcopy(list(user_input)))
+            combined = create_message_history(cast(UserInput, user_input))
         else:
             combined = deepcopy(existing)
             self._append_to_history(combined, user_input)

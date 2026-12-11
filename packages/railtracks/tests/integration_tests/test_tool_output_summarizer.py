@@ -32,7 +32,7 @@ async def test_each_tool_result_is_summarized_once_per_agent_run(mock_llm, outco
 
     def agent_chat(messages, tools, **kwargs):
         results = [m for m in messages if isinstance(m, ToolMessage)]
-        seen.append([m.content.result for m in results])
+        seen.append([m.text for m in results])
         content = (
             [
                 ToolCall(
@@ -88,9 +88,9 @@ async def test_each_tool_result_is_summarized_once_per_agent_run(mock_llm, outco
         )
     else:
         assert all(value == "x" * 5_000 for turn in seen for value in turn)
-    assert [
-        m.content.result for m in result.message_history if isinstance(m, ToolMessage)
-    ] == ["x" * 5_000] * 3
+    assert [m.text for m in result.message_history if isinstance(m, ToolMessage)] == [
+        "x" * 5_000
+    ] * 3
 
     await flow.ainvoke("search three times again")
     assert len(summary_calls) == 6
@@ -144,7 +144,7 @@ async def test_parallel_results_use_observable_summary_nodes(mock_llm, monkeypat
     assert started == 2
     assert result.text.count("SUMMARY") == 2
     summary_events = [
-        (node, event) for node, event in events if event.output.content == "SUMMARY"
+        (node, event) for node, event in events if event.output.text == "SUMMARY"
     ]
     assert len(summary_events) == 2
     assert len({node for node, _ in summary_events}) == 2
@@ -171,7 +171,7 @@ async def test_same_agent_calls_in_one_session_have_independent_summary_caches(
 
     def agent_chat(messages, tools, **kwargs):
         user_message = next(m for m in messages if isinstance(m, UserMessage))
-        user_text = user_message.content
+        user_text = user_message.text
         tool_messages = [m for m in messages if isinstance(m, ToolMessage)]
         if not tool_messages:
             if user_text == "second":
@@ -188,7 +188,7 @@ async def test_same_agent_calls_in_one_session_have_independent_summary_caches(
                 )
             )
 
-        seen_summaries[user_text] = tool_messages[-1].content.result
+        seen_summaries[user_text] = tool_messages[-1].text
         if user_text == "first":
             first_summary_ready.set()
         return Response(AssistantMessage("done"))
