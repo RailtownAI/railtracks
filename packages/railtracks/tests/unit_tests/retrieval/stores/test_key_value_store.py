@@ -159,3 +159,29 @@ async def test_concurrent_sets_all_land():
     items = await store.items()
     assert len(items) == 50
     assert items["k7"] == "7"
+
+
+# ---------------------------------------------------------------------------
+# Cross-loop safety (snapshot_path)
+# ---------------------------------------------------------------------------
+
+
+def test_snapshot_path_store_survives_multiple_event_loops(tmp_path):
+    """The same instance with snapshot_path must work across asyncio.run() calls.
+
+    Each asyncio.run() creates a fresh event loop. An asyncio.Lock bound to a
+    closed loop raises RuntimeError on the next run; the per-loop lock table
+    avoids this.
+    """
+    path = tmp_path / "kv.json"
+    store = InMemoryKeyValueStore(snapshot_path=path)
+
+    async def two_writes(s):
+        await asyncio.gather(s.set("a", "1"), s.set("b", "2"))
+
+    asyncio.run(two_writes(store))
+    asyncio.run(two_writes(store))  # would raise RuntimeError before the fix
+
+    reloaded = InMemoryKeyValueStore(snapshot_path=path)
+    assert asyncio.run(reloaded.get("a")) == "1"
+    assert asyncio.run(reloaded.get("b")) == "2"

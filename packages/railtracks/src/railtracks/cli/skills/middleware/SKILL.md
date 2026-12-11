@@ -53,11 +53,12 @@ The user wants to add middleware to a railtracks node/agent: $ARGUMENTS
 ### 4. Naming & observability
 - `name=` sets `Middleware.name`, which is recorded with the middleware's events and shown in the beta visualizer (`railtracks viz --beta`) — the same way guardrails write their `name` into every `GuardrailTrace.rail_name`. Give your middleware a real `name=` so it's identifiable in traces/logs instead of falling back to the wrapper function's `__name__`.
 - Set `name=` when the same wrapper function is reused in more than one slot (e.g. one generic `retry_node` attached to several agents) and you need to tell instances apart.
+- `rt.couple(node, ..., name="...")` names the coupled node itself. Without it, the coupled node keeps the original's name, so the two can't be told apart in traces and can't both be tools of the same agent (their tool names collide). The new name also becomes the tool name.
 - Keep one concern per middleware function. A function that both logs and mutates the prompt makes the ordering question in §3 ambiguous — split it into two so each one has one clear rule for where it belongs in the list.
 
 ### 5. State
 - A middleware instance is shared, never copied: every node it is attached to (both slots), every node `rt.couple` builds from those, and every run, including concurrent runs, call the same object.
-- Keep per-run state in `rt.context` under a key the middleware owns (one key per instance, e.g. a `uuid` suffix), as `ConversationMemory` does. Each run gets its own copy of the context dictionary, so concurrent runs stay apart.
+- Keep per-run state in `rt.context` under a key the middleware owns. Each run gets its own copy of the context dictionary, so concurrent runs stay apart. A fixed key is fine for a middleware attached once; when several instances need separate state, make the key per instance (e.g. a `uuid` suffix in `__init__`), as `MaxCalls` and `ConversationMemory` do.
 - Keep only process-wide resources on `self` or in a closure: clients, connection pools, semaphores.
 - For a budget, use `railtracks.prebuilt.middleware.MaxCalls`, which keeps a separate count per session. To serialize calls that share state, put `railtracks.prebuilt.middleware.Lock` outside the middleware that uses it.
 

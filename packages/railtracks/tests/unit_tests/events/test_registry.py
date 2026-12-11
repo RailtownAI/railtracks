@@ -92,6 +92,7 @@ class TestPayloadColumnsLLM:
         assert _kind(cols, "total_cost") == ColumnKind.FLOAT
         assert _kind(cols, "latency") == ColumnKind.FLOAT
         assert _kind(cols, "system_fingerprint") == ColumnKind.STRING
+        assert _kind(cols, "finish_reason") == ColumnKind.STRING
 
     def test_timestamp_is_timestamp_tz(self):
         assert _kind(payload_columns("llm"), "timestamp") == ColumnKind.TIMESTAMP_TZ
