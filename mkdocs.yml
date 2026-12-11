@@ -227,6 +227,7 @@ nav:
         - Github: integrations/mcps/github.md
         - Slack: integrations/mcps/slack.md
         - Email: integrations/mcps/notion.md
+        - Floo: integrations/mcps/floo.md
     - Storage & Databases:
         - Overview: integrations/storage/overview.md
         - AWS S3: integrations/storage/s3.md
