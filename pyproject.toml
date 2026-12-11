@@ -4,7 +4,10 @@ name = "railtracks-workspace"
 version = "0.0.0"
 description = "Root workspace for dev tools and workspace packages"
 readme = "README.md"
-requires-python = ">=3.11"
+# soupsieve >= 4.0.0 (docs group) requires Python >= 3.11.5; constraining the
+# workspace avoids split-resolving vulnerable soupsieve 2.x while keeping the
+# published railtracks package at requires-python = ">=3.11".
+requires-python = ">=3.11.5"
 dependencies = [
     "railtracks",
 ]
@@ -25,8 +28,7 @@ docs = [
     # mkdocs-material <9.7.0 caps pymdown-extensions at ~=10.2.
     "mkdocs-material>=9.7.0",
     "mkdocs-material-extensions>=1.3.1",
-    "mkdocs-mermaid2-plugin>=1.2.1",
-    # Pulled in transitively by mkdocs-material and mkdocs-mermaid2-plugin;
+    # Pulled in transitively by mkdocs-material;
     # constrained here so the resolver cannot fall back to a 10.x release.
     "pymdown-extensions>=11.0.2,<12",
     "pdoc>=15.0.4",
