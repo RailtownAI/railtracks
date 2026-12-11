@@ -81,6 +81,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       core: ${{ steps.filter.outputs.core }}
+      browser_fetch: ${{ steps.filter.outputs.browser_fetch }}
       retrieval: ${{ steps.filter.outputs.retrieval }}
       ci_scripts: ${{ steps.filter.outputs.ci_scripts }}
     steps:
@@ -101,6 +102,12 @@ jobs:
               - 'packages/railtracks/pyproject.toml'
               - 'plugins/**'
               - 'scripts/sync_plugin_skills.py'
+              - '.github/workflows/pr_tests.yaml'
+              - '.github/actions/install-deps/**'
+            browser_fetch:
+              - 'packages/railtracks/src/railtracks/prebuilt/tools/websearch/fetch/**'
+              - 'packages/railtracks/tests/unit_tests/prebuilt/tools/test_browser_fetch.py'
+              - 'packages/railtracks/pyproject.toml'
               - '.github/workflows/pr_tests.yaml'
               - '.github/actions/install-deps/**'
             retrieval:
@@ -180,6 +187,34 @@ jobs:
           pytest -s -v --junit-xml=unit-test-results.xml \
             --ignore=packages/railtracks/tests/unit_tests/retrieval \
             packages/railtracks/tests/unit_tests/ packages/railtracks/tests/integration_tests/
+
+  browser_fetch_tests:
+    name: Browser Fetch Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs:
+      - ruff-lint
+      - check-licenses
+      - changes
+    if: needs.changes.outputs.browser_fetch == 'true'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install browser-fetch dependencies
+        uses: ./.github/actions/install-deps
+        with:
+          python-version: "${{ env.PYTHON_VERSION }}"
+          extras: "websearch-browser"
+
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+
+      - name: Run browser-fetch tests
+        run: |
+          pytest -s -v --junit-xml=browser-fetch-test-results.xml \
+            packages/railtracks/tests/unit_tests/prebuilt/tools/test_browser_fetch.py
 
   retrieval_tests:
     name: Retrieval Tests
