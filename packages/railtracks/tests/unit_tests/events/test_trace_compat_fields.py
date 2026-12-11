@@ -51,7 +51,9 @@ class _FakeModel:
             raise self._raises
         return Response(
             message=Message(role=Role.assistant, content="hi"),
-            message_info=MessageInfo(model_name=self._echoed_name),
+            message_info=MessageInfo(
+                model_name=self._echoed_name, finish_reason="length"
+            ),
         )
 
 
@@ -97,6 +99,13 @@ async def test_llm_response_reports_none_when_the_provider_says_nothing():
     events = await _run_model_invoker(_FakeModel(echoed_name=None))
 
     assert _of_type(events, "llm.response")[0].payload["reported_model_name"] is None
+
+
+async def test_llm_response_reports_the_finish_reason():
+    _register()
+    events = await _run_model_invoker(_FakeModel())
+
+    assert _of_type(events, "llm.response")[0].payload["finish_reason"] == "length"
 
 
 async def test_round_trip_events_do_not_restate_model_identity():

@@ -100,6 +100,18 @@ LoggedAgent.name()  # "Logged Agent"
 # --8<-- [end: couple_name_demo]
 
 
+# --8<-- [start: couple_toolset_demo]
+todos = rt.prebuilt.tools.ToDoToolSet()
+
+PlannerAgent = rt.agent_node(
+    name="Planner",
+    llm=rt.llm.OpenAILLM("gpt-6-luna"),
+    tool_nodes=[rt.couple(tool, middleware=[retry]) for tool in todos.tool_set()],
+    system_message=rt.prebuilt.tools.ToDoToolSet.prompt(),
+)
+# --8<-- [end: couple_toolset_demo]
+
+
 # --8<-- [start: function_node_demo]
 # The same middleware works unchanged on a function_node. Only the node-level
 # `middleware=` slot applies, since a function node never calls a model.
@@ -184,23 +196,14 @@ class Timeout(Middleware):
 
 
 # --8<-- [start: per_run_state]
-import uuid
-
-
-def count_calls():
+@rt.wrap_node
+async def count_calls(call, *args, **kwargs):
     """Count the calls a node makes in each run; every run starts from zero."""
-    # one key per instance, so two counters never share a count
-    key = f"count_calls_{uuid.uuid4().hex[:8]}"
-
-    @rt.wrap_node
-    async def counter(call, *args, **kwargs):
-        rt.context.put(key, rt.context.get(key, 0) + 1)
-        return await call(*args, **kwargs)
-
-    return counter
+    rt.context.put("count_calls", rt.context.get("count_calls", 0) + 1)
+    return await call(*args, **kwargs)
 
 
 CountedAgent = rt.agent_node(
-    name="Agent", llm=rt.llm.OpenAILLM("gpt-6-luna"), middleware=[count_calls()]
+    name="Agent", llm=rt.llm.OpenAILLM("gpt-6-luna"), middleware=[count_calls]
 )
 # --8<-- [end: per_run_state]

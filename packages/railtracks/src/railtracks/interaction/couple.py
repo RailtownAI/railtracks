@@ -93,6 +93,24 @@ def couple(
 ) -> CallableAsyncRTFunction[_P, _R]: ...
 
 
+@overload
+def couple(
+    node: RTFunction[_P, _R],
+    *,
+    middleware: Iterable[Middleware[_P, _R]],
+    name: str | None = None,
+) -> RTFunction[_P, _R]: ...
+
+
+@overload
+def couple(
+    node: RTFunction[_P, _R],
+    *,
+    middleware: Iterable[Middleware[_P, _R]] | None = None,
+    name: str,
+) -> RTFunction[_P, _R]: ...
+
+
 def couple(
     node: type[Node[_P, _R]] | RTFunction[_P, _R],
     *,
