@@ -79,7 +79,7 @@ markdown_extensions:
       custom_fences:
         - name: mermaid
           class: mermaid
-          format: !!python/name:mermaid2.fence_mermaid_custom
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - abbr
   - pymdownx.inlinehilite
   # Glossary terms are appended to every page so `abbr` can turn them into
