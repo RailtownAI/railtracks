@@ -18,6 +18,8 @@ from typing import (
     Iterable,
     List,
     Literal,
+    Mapping,
+    Sequence,
     Tuple,
     Type,
     TypeVar,
@@ -66,6 +68,7 @@ from ._hyperparameter_support import (
 from ._model_exception_base import (
     AttachmentNotSupportedError,
     ModelError,
+    ModelNotFoundError,
     MutuallyExclusiveHyperparametersError,
     UnsupportedHyperparameterError,
 )
@@ -205,6 +208,48 @@ def _model_in_litellm_catalog(model_name: str) -> bool:
     except Exception:
         return False
     return routed_model in litellm.model_cost
+
+
+def estimate_tokens(
+    model: str,
+    messages: str | Sequence[Mapping[str, Any]],
+    *,
+    tools: Sequence[Mapping[str, Any]] | None = None,
+) -> int:
+    """Estimate the input tokens `messages` would use on `model`, without calling it.
+
+    Counting runs locally through `litellm.token_counter`, which picks the tokenizer
+    from the model name. It is an estimate: providers that do not publish a tokenizer
+    are approximated, and attachments are counted with litellm's per-part defaults.
+
+    Args:
+        model: The litellm model name, e.g. `"gpt-4.1"` or `"anthropic/claude-sonnet-5-5"`.
+        messages: Plain text, or messages in the OpenAI chat format
+            (`[{"role": "user", "content": "..."}]`).
+        tools: Tool definitions in the OpenAI format to count with the messages.
+
+    Returns:
+        The estimated number of input tokens.
+
+    Raises:
+        ModelNotFoundError: If litellm does not know `model`. litellm would count such
+            a model with a default tokenizer, so the number could be silently wrong.
+    """
+    if not _model_in_litellm_catalog(model):
+        raise ModelNotFoundError(
+            reason=f"Cannot estimate tokens for model {model!r}: litellm does not recognise it.",
+            notes=[
+                "Check the model name, including the provider prefix (e.g. 'anthropic/claude-sonnet-5-5').",
+                "Custom deployment names have no known tokenizer; pass the name of the underlying model instead.",
+            ],
+        )
+    if isinstance(messages, str):
+        messages = [{"role": "user", "content": messages}]
+    return litellm.token_counter(
+        model=model,
+        messages=messages,
+        tools=list(tools) if tools is not None else None,
+    )
 
 
 # OpenAI's `input_audio.format` names; other subtypes pass through as they are.
@@ -1144,6 +1189,29 @@ class LiteLLMWrapper(ModelBase, ABC):
         Returns the model name.
         """
         return self._model_name
+
+    def estimate_tokens(
+        self, messages: MessageHistory, tools: List[Tool] | None = None
+    ) -> int:
+        """Estimate the input tokens `messages` would use on this model, without calling it.
+
+        See `railtracks.llm.estimate_tokens` for how the count is made and its limits.
+
+        Args:
+            messages: The conversation to count, as a `MessageHistory`.
+            tools: The tools that would be sent with the call, if any.
+
+        Returns:
+            The estimated number of input tokens.
+
+        Raises:
+            ModelNotFoundError: If litellm does not know this model's name.
+        """
+        return estimate_tokens(
+            self._model_name,
+            [self._to_litellm_message(m) for m in messages],
+            tools=[_to_litellm_tool(t) for t in tools] if tools is not None else None,
+        )
 
     def _to_litellm_attachment_content(
         self, text: str, attachments: List[Attachment]

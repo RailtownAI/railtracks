@@ -8,6 +8,7 @@ from unittest.mock import PropertyMock, patch
 
 import litellm
 import pytest
+import railtracks
 from litellm.types.utils import (
     ChatCompletionDeltaToolCall,
     Delta,
@@ -22,6 +23,7 @@ from railtracks.llm import (
     AssistantMessage,
     Attachment,
     AttachmentNotSupportedError,
+    ToolCall,
     ToolCalls,
     UserMessage,
 )
@@ -39,8 +41,12 @@ from railtracks.llm.models._litellm_wrapper import (
     _retrieve_worker_exception,
     _to_litellm_tool,
     classify_provider_error,
+    estimate_tokens,
 )
-from railtracks.llm.models._model_exception_base import ModelError
+from railtracks.llm.models._model_exception_base import (
+    ModelError,
+    ModelNotFoundError,
+)
 from railtracks.llm.providers import ModelProvider
 from railtracks.llm.response import MessageInfo, Response
 from railtracks.llm.retries import FixedRetry
@@ -2063,3 +2069,76 @@ class TestStructuredPreservesProviderErrors:
 
 
 # =================================== END classify_provider_error Tests ====================================
+
+
+class TestEstimateTokens:
+    """Token estimation is local: none of these tests reach a provider."""
+
+    @pytest.mark.parametrize(
+        "model_name",
+        ["gpt-4.1", "anthropic/claude-sonnet-5-5", "gemini/gemini-2.5-flash"],
+    )
+    def test_counts_text_and_chat_messages(self, model_name):
+        as_text = estimate_tokens(model_name, "Hello there, how are you today?")
+        as_messages = estimate_tokens(
+            model_name,
+            [{"role": "user", "content": "Hello there, how are you today?"}],
+        )
+        assert as_text == as_messages
+        assert as_text > 0
+
+    def test_longer_input_counts_more(self):
+        assert estimate_tokens("gpt-4.1", "hello " * 50) > estimate_tokens(
+            "gpt-4.1", "hello"
+        )
+
+    def test_unknown_model_raises_instead_of_guessing(self):
+        with patch("litellm.token_counter") as mock_counter:
+            with pytest.raises(ModelNotFoundError, match="not-a-real-model"):
+                estimate_tokens("not-a-real-model", "hello")
+        mock_counter.assert_not_called()
+
+    def test_exported_from_llm_package(self):
+        assert railtracks.llm.estimate_tokens is estimate_tokens
+
+    def test_wrapper_counts_message_history(
+        self, user_message, assistant_message, tool_message
+    ):
+        llm = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4.1")
+        short = llm.estimate_tokens(MessageHistory([user_message]))
+        full = llm.estimate_tokens(
+            MessageHistory([user_message, assistant_message, tool_message])
+        )
+        assert 0 < short < full
+
+    def test_wrapper_sends_converted_messages_and_tools(self, user_message, tool):
+        llm = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4.1")
+        with patch("litellm.token_counter", return_value=7) as mock_counter:
+            assert llm.estimate_tokens(MessageHistory([user_message]), [tool]) == 7
+        mock_counter.assert_called_once_with(
+            model="gpt-4.1",
+            messages=[{"role": "user", "content": user_message.text}],
+            tools=[_to_litellm_tool(tool)],
+        )
+
+    def test_wrapper_tools_add_tokens(self, user_message, tool):
+        llm = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4.1")
+        history = MessageHistory([user_message])
+        assert llm.estimate_tokens(history, [tool]) > llm.estimate_tokens(history)
+
+    def test_wrapper_counts_tool_call_turns(self, user_message, tool_message):
+        llm = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4.1")
+        tool_call_turn = AssistantMessage(
+            ToolCalls(
+                [ToolCall(identifier="call_1", name="example_tool", arguments={})]
+            )
+        )
+        with_call = llm.estimate_tokens(
+            MessageHistory([user_message, tool_call_turn, tool_message])
+        )
+        assert with_call > llm.estimate_tokens(MessageHistory([user_message]))
+
+    def test_wrapper_unknown_model_raises(self, user_message):
+        llm = _ConcreteLiteLLMWrapperForTest(model_name="my-custom-deployment")
+        with pytest.raises(ModelNotFoundError):
+            llm.estimate_tokens(MessageHistory([user_message]))
