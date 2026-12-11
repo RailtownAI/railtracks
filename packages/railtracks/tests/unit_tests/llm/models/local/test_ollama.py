@@ -37,6 +37,15 @@ def mock_failed_response():
     return mock
 
 
+def _show_response(capabilities):
+    """A mocked `/api/show` response; `None` mimics servers that predate capabilities."""
+    mock = MagicMock()
+    mock.json.return_value = (
+        {} if capabilities is None else {"capabilities": capabilities}
+    )
+    return mock
+
+
 PDF_DATA_URI = (
     "data:application/pdf;base64,"
     + base64.b64encode(b"%PDF-1.4\n%fake pdf\n%%EOF").decode()
@@ -168,16 +177,15 @@ def test_run_check_connection_error(mock_failed_response):
 
 
 def test_chat_with_tools_unsupported(mock_response):
-    """Test chat_with_tools with unsupported model"""
+    """A model the server doesn't list as tool-capable can't be called with tools."""
     with patch("requests.get", return_value=mock_response):
-        with patch.object(litellm, "supports_function_calling", return_value=False):
-            ollama = OllamaLLM("test-model")
-            messages = MessageHistory([UserMessage(content="test message")])
-            tools = []
+        ollama = OllamaLLM("test-model")
+    messages = MessageHistory([UserMessage(content="test message")])
 
-            with pytest.raises(ProviderError) as exc_info:
-                ollama.chat_with_tools(messages, tools)
-            assert "does not support function calling" in str(exc_info.value)
+    with patch("requests.post", return_value=_show_response(["completion"])):
+        with pytest.raises(ProviderError) as exc_info:
+            ollama.chat_with_tools(messages, [])
+    assert "does not support function calling" in str(exc_info.value)
 
 
 def test_model_name_extraction(mock_response):
@@ -255,16 +263,100 @@ def test_tools_survive_litellm_param_dropping(mock_response):
 
 
 def test_function_calling_support_checked_against_catalog_name(mock_response):
-    """The support check uses the `ollama/` prefix litellm's catalog is keyed on."""
+    """Without server capabilities, the check falls back to litellm's `ollama/` catalog name."""
     with patch("requests.get", return_value=mock_response):
         ollama = OllamaLLM("test-model")
+    with patch("requests.post", return_value=_show_response(None)):
+        with patch(
+            "railtracks.llm.models.local.ollama.supports_function_calling",
+            return_value=True,
+        ) as mock_supports:
+            with patch.object(litellm, "completion") as mock_completion:
+                mock_completion.return_value = litellm.utils.ModelResponse(
+                    choices=[{"message": {"content": "ok"}}]
+                )
+                ollama.chat_with_tools(MessageHistory([UserMessage(content="hi")]), [])
+    assert mock_supports.call_args.kwargs["model"] == "ollama/test-model"
+
+
+def test_tool_support_read_from_configured_server_once(mock_response):
+    """The capability check asks the configured server, and only on the first tool call."""
+    with patch("requests.get", return_value=mock_response):
+        ollama = OllamaLLM(
+            "test-model", domain="custom", custom_domain="http://gpu-box:11434"
+        )
     with patch(
-        "railtracks.llm.models.local.ollama.supports_function_calling",
-        return_value=True,
-    ) as mock_supports:
+        "requests.post", return_value=_show_response(["completion", "tools"])
+    ) as mock_post:
         with patch.object(litellm, "completion") as mock_completion:
             mock_completion.return_value = litellm.utils.ModelResponse(
                 choices=[{"message": {"content": "ok"}}]
             )
-            ollama.chat_with_tools(MessageHistory([UserMessage(content="hi")]), [])
-    assert mock_supports.call_args.kwargs["model"] == "ollama/test-model"
+            for _ in range(2):
+                ollama.chat_with_tools(MessageHistory([UserMessage(content="hi")]), [])
+    mock_post.assert_called_once_with(
+        "http://gpu-box:11434/api/show", json={"model": "test-model"}
+    )
+
+
+@pytest.mark.parametrize(
+    "domain_kwargs,env,expected",
+    [
+        ({}, {}, "http://localhost:11434"),
+        (
+            {"domain": "custom", "custom_domain": "http://gpu-box:11434"},
+            {},
+            "http://gpu-box:11434",
+        ),
+        (
+            {"domain": "auto"},
+            {"OLLAMA_HOST": "http://env-box:11434"},
+            "http://env-box:11434",
+        ),
+    ],
+    ids=["default", "custom", "auto"],
+)
+def test_completion_sent_to_configured_domain(
+    mock_response, domain_kwargs, env, expected
+):
+    """Completions go to the same server the startup check used."""
+    with patch.dict(os.environ, env):
+        with patch("requests.get", return_value=mock_response):
+            ollama = OllamaLLM("test-model", **domain_kwargs)
+    with patch.object(litellm, "completion") as mock_completion:
+        mock_completion.return_value = litellm.utils.ModelResponse(
+            choices=[{"message": {"content": "ok"}}]
+        )
+        ollama.chat(MessageHistory([UserMessage(content="hi")]))
+    assert mock_completion.call_args.kwargs["api_base"] == expected
+
+
+@pytest.mark.parametrize(
+    "model_name,listed_name",
+    [
+        ("llama3", "llama3:latest"),
+        ("ollama/llama3", "llama3:latest"),
+        ("llama3:8b", "llama3:8b"),
+        (
+            "hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M",
+            "hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M",
+        ),
+        ("registry.local:5000/team/model", "registry.local:5000/team/model:latest"),
+    ],
+    ids=["untagged", "prefixed-untagged", "tagged", "namespaced", "registry-port"],
+)
+def test_model_found_under_server_listing_name(model_name, listed_name):
+    """A model name matches its `/api/tags` entry, untagged and namespaced names included."""
+    listing = MagicMock()
+    listing.json.return_value = {"models": [{"name": listed_name}]}
+    with patch("requests.get", return_value=listing):
+        OllamaLLM(model_name)
+
+
+def test_untagged_name_does_not_match_other_tags():
+    """An untagged name means `:latest`, not any tag of that model."""
+    listing = MagicMock()
+    listing.json.return_value = {"models": [{"name": "llama3:8b"}]}
+    with patch("requests.get", return_value=listing):
+        with pytest.raises(ProviderError, match="not available on server"):
+            OllamaLLM("llama3")

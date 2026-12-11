@@ -19,6 +19,13 @@ DEFAULT_DOMAIN = "http://localhost:11434"
 CHAT_PREFIX = "ollama_chat/"
 
 
+def _with_default_tag(model_name: str) -> str:
+    """Add Ollama's implicit `:latest` tag, so `llama3` and `llama3:latest` compare equal."""
+    if ":" in model_name.rsplit("/", 1)[-1]:
+        return model_name
+    return f"{model_name}:latest"
+
+
 class OllamaError(ModelError):
     def __init__(self, reason: str):
         super().__init__(reason=reason)
@@ -49,7 +56,8 @@ class OllamaLLM(LiteLLMWrapper):
 
         Args:
             model_name (str): Name of the Ollama model to use.
-            domain (Literal["default", "auto", "custom"], optional): The domain configuration mode.
+            domain (Literal["default", "auto", "custom"], optional): Which Ollama server to send
+                every request to (the startup check, tool-support check, and completions).
                 - "default": Uses the default localhost domain (http://localhost:11434)
                 - "auto": Uses the OLLAMA_HOST environment variable, raises OllamaError if not set
                 - "custom": Uses the provided custom_domain parameter, raises OllamaError if not provided
@@ -90,20 +98,9 @@ class OllamaLLM(LiteLLMWrapper):
                 f"Routing model name '{model_name}' as '{CHAT_PREFIX}{bare_model_name}' for Ollama"
             )
         model_name = f"{CHAT_PREFIX}{bare_model_name}"
+        self._bare_model_name = bare_model_name
         self._capability_model_name = f"ollama/{bare_model_name}"
-        super().__init__(
-            model_name=model_name,
-            temperature=temperature,
-            top_p=top_p,
-            max_tokens=max_tokens,
-            frequency_penalty=frequency_penalty,
-            presence_penalty=presence_penalty,
-            reasoning_effort=reasoning_effort,
-            service_tier=service_tier,
-            verbosity=verbosity,
-            retry_approach=retry_approach,
-            **kwargs,
-        )
+        self._supports_tools: bool | None = None
 
         match domain:
             case "default":
@@ -120,6 +117,21 @@ class OllamaLLM(LiteLLMWrapper):
                     )
                 self.domain = custom_domain
 
+        super().__init__(
+            model_name=model_name,
+            api_base=self.domain,
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
+            reasoning_effort=reasoning_effort,
+            service_tier=service_tier,
+            verbosity=verbosity,
+            retry_approach=retry_approach,
+            **kwargs,
+        )
+
         self._run_check(
             "api/tags"
         )  # This will crash the workflow if Ollama is not setup properly
@@ -132,14 +144,12 @@ class OllamaLLM(LiteLLMWrapper):
 
             models = response.json()
 
-            model_names = {model["name"] for model in models["models"]}
+            model_names = {
+                _with_default_tag(model["name"]) for model in models["models"]
+            }
 
-            model_name = self.model_name().rsplit("/", 1)[
-                -1
-            ]  # extract the model name if the provider is also included
-
-            if model_name not in model_names:
-                error_msg = f"{self.model_name()} not available on server {self.domain}. Avaiable models are: {model_names}"
+            if _with_default_tag(self._bare_model_name) not in model_names:
+                error_msg = f"{self.model_name()} not available on server {self.domain}. Available models are: {model_names}"
                 logger.error(error_msg)
                 raise OllamaError(error_msg)
 
@@ -151,9 +161,26 @@ class OllamaLLM(LiteLLMWrapper):
             logger.error(e)
             raise
 
+    def _model_supports_tools(self) -> bool:
+        """Ask the configured server whether the model supports tools, once per instance."""
+        if self._supports_tools is None:
+            response = requests.post(
+                f"{self.domain}/api/show", json={"model": self._bare_model_name}
+            )
+            response.raise_for_status()
+            capabilities = response.json().get("capabilities")
+            if capabilities is None:
+                # Older Ollama servers don't report capabilities.
+                # litellm's catalog is keyed on `ollama/`, not `ollama_chat/`.
+                self._supports_tools = supports_function_calling(
+                    model=self._capability_model_name
+                )
+            else:
+                self._supports_tools = "tools" in capabilities
+        return self._supports_tools
+
     def chat_with_tools(self, messages, tools):
-        # litellm's capability catalog is keyed on `ollama/`, not `ollama_chat/`.
-        if not supports_function_calling(model=self._capability_model_name):
+        if not self._model_supports_tools():
             raise FunctionCallingNotSupportedError(self._model_name)
 
         return super().chat_with_tools(messages, tools)
