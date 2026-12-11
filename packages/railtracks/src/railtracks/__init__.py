@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "call",
+    "defer",
     "astream",
     "broadcast",
     "call_batch",
@@ -92,6 +93,7 @@ from .built_nodes.llm.middleware import (
     wrap_llm,
 )
 from .context.central import session_id, set_config
+from .deferred import defer
 from .guardrails import input_guard, output_guard
 from .interaction import astream, broadcast, call, call_batch, couple
 from .llm.context_injection_utils import escape_braces
