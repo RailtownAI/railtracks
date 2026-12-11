@@ -22,6 +22,7 @@ Build me a railtracks agent that searches the web and summarises results
 | `agent-builder` | Build agents, tools, flows, and multi-agent workflows |
 | `middleware` | Add retries, logging, guardrails, and other middleware to agents and nodes |
 | `rag` | Build retrieval-augmented generation pipelines over your documents |
+| `llm-calls` | Move a direct LLM SDK call into an agent, keeping its settings, errors, and tests |
 
 Claude picks the right skill on its own when your request matches it.
 
