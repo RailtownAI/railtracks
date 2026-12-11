@@ -367,6 +367,9 @@ class TreeNode(BaseModel):
     failed: bool = False
     #: A Tool node that made decision requests; ``node_type`` stays "Tool".
     is_decision: bool = False
+    #: The session's entry point: a recorded invocation with no spatial parent.
+    #: The same node carries the flag in ``GraphNode``.
+    is_entry_point: bool = False
     guardrails: list[Guardrail] = Field(default_factory=list)
     children: list[TreeNode] = Field(default_factory=list)
 
@@ -450,14 +453,16 @@ class GraphNode(BaseModel):
     latency_seconds: float | None = None
     #: "success" | "failure" | "running".
     status: str | None = None
+    #: The session's entry point; see ``TreeNode.is_entry_point``.
+    is_entry_point: bool = False
     guardrails: list[Guardrail] = Field(default_factory=list)
 
 
 class GraphEdge(BaseModel):
     """A parent → child edge in the React Flow graph.
 
-    Root nodes appear with ``source = None`` so the SPA can filter or draw an
-    entry marker at its discretion.
+    Root nodes appear with ``source = None``, which the SPA uses for layout.
+    The entry point is the node flagged ``GraphNode.is_entry_point``.
     """
 
     id: str
