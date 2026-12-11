@@ -471,3 +471,58 @@ async def test_vector_store_round_trip(require_turbovec) -> None:
     await store.write(entry)
     await store.clear(scope)
     assert await store.count() == 0
+
+
+def test_turbovec_backend_survives_multiple_event_loops(monkeypatch) -> None:
+    """The same TurbovecBackend instance must work across asyncio.run() calls.
+
+    Each asyncio.run() creates a fresh event loop. An asyncio.Lock bound to a
+    closed loop raises RuntimeError on the next run; a per-loop lock table
+    avoids this.
+    """
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _FakeIndex:
+        def __init__(self, dim: int | None = None, bit_width: int = 4) -> None:
+            self.dim = dim
+            self.bit_width = bit_width
+            self._ids: set[int] = set()
+
+        def __len__(self) -> int:
+            return len(self._ids)
+
+        def __contains__(self, uid: int) -> bool:
+            return int(uid) in self._ids
+
+        def add_with_ids(self, vectors: np.ndarray, ids: np.ndarray) -> None:
+            if not entered.is_set():
+                entered.set()
+                release.wait(timeout=1.0)
+            for uid in ids:
+                self._ids.add(int(uid))
+
+        def remove(self, uid: int) -> None:
+            self._ids.discard(int(uid))
+
+    monkeypatch.setattr(turbovec_module, "_import_id_map_index", lambda: _FakeIndex)
+    backend = TurbovecBackend()
+
+    async def two_upserts() -> None:
+        entered.clear()
+        release.clear()
+
+        async def _release_soon() -> None:
+            await asyncio.sleep(0.01)
+            release.set()
+
+        await asyncio.gather(
+            backend.upsert("a", [1.0, 0.0], {"k": 1}),
+            backend.upsert("b", [0.0, 1.0], {"k": 2}),
+            _release_soon(),
+        )
+
+    asyncio.run(two_upserts())
+    asyncio.run(two_upserts())
+
+    assert asyncio.run(backend.count({})) == 2
