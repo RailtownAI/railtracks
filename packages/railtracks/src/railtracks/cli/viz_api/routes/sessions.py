@@ -29,6 +29,7 @@ from ..models import (
 )
 from ..row_mapping import (
     _build_tree,
+    _is_entry_point,
     _latency,
     _node_status,
     _row_to_session_middleware,
@@ -281,6 +282,7 @@ async def get_session_graph(
                 output_tokens=int(totals.get("output_tokens") or 0),
                 latency_seconds=_latency(n),
                 status=_node_status(n),
+                is_entry_point=_is_entry_point(n),
                 guardrails=[
                     Guardrail(**g) for g in guardrails_by_node.get(n["node_id"], [])
                 ],
