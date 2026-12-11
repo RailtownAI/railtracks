@@ -100,7 +100,15 @@ def _handle_any_of_schema(
 
     # If only one option, do not wrap in UnionParameter unnecessarily
     if len(flattened_options) == 1:
-        return flattened_options[0]
+        single = flattened_options[0]
+        single.name = name
+        single.required = required
+        if description:
+            single.description = description
+        if default_present:
+            single.default = default
+            single.default_present = True
+        return single
 
     return UnionParameter(
         name=name,

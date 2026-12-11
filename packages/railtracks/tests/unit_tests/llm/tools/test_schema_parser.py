@@ -440,3 +440,33 @@ def test_parse_json_schema_to_parameter_nullable_string():
     schema = param.to_json_schema()
 
     assert schema == {"anyOf": [{"type": "string"}, {"type": "null"}]}
+
+
+def test_parse_json_schema_single_any_of_preserves_parameter_metadata():
+    schema = {
+        "anyOf": [{"type": "string"}],
+        "description": "The user name",
+        "default": "guest",
+    }
+    param = parse_json_schema_to_parameter("username", schema, required=False)
+
+    assert param.name == "username"
+    assert param.param_type == "string"
+    assert param.required is False
+    assert param.description == "The user name"
+    assert param.default == "guest"
+    assert param.default_present is True
+
+
+def test_parse_json_schema_single_any_of_preserves_explicit_null_default():
+    schema = {
+        "anyOf": [{"type": "integer"}],
+        "default": None,
+    }
+    param = parse_json_schema_to_parameter("limit", schema, required=False)
+
+    assert param.name == "limit"
+    assert param.param_type == "integer"
+    assert param.required is False
+    assert param.default is None
+    assert param.default_present is True
