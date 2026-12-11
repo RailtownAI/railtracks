@@ -27,6 +27,7 @@ from typing import (
 
 import litellm
 from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
+from litellm.types.llms.openai import ChatCompletionToolParam
 from litellm.types.utils import (
     ChatCompletionMessageToolCall,
     Function,
@@ -207,6 +208,18 @@ def _model_in_litellm_catalog(model_name: str) -> bool:
     return routed_model in litellm.model_cost
 
 
+def _tokenizer_model_name(model_name: str) -> str:
+    """`model_name` without its routing prefix, the form `litellm.token_counter` picks a tokenizer by.
+
+    Names litellm cannot route are returned unchanged.
+    """
+    try:
+        bare_model, _, _, _ = litellm.get_llm_provider(model=model_name)
+    except litellm.exceptions.BadRequestError:
+        return model_name
+    return bare_model
+
+
 # OpenAI's `input_audio.format` names; other subtypes pass through as they are.
 _INPUT_AUDIO_FORMATS = {
     "audio/mpeg": "mp3",
@@ -262,13 +275,13 @@ _CONTENT_PART_BUILDERS: Dict[Modality, Callable[[Attachment], Dict[str, Any]]] =
 }
 
 
-def _to_litellm_tool(tool: Tool) -> Dict[str, Any]:
+def _to_litellm_tool(tool: Tool) -> ChatCompletionToolParam:
     """
     Convert your Tool object into the dict format for litellm.completion.
     """
     # parameters may be None
     json_schema = _parameters_to_json_schema(tool.parameters)
-    litellm_tool = {
+    litellm_tool: ChatCompletionToolParam = {
         "type": "function",
         "function": {
             "name": tool.name,
@@ -384,6 +397,7 @@ class LiteLLMWrapper(ModelBase, ABC):
     - `structured`
     - `chat_with_tools`
     - `astream_chat` (and the other `astream_*` per-call streaming methods)
+    - `estimate_tokens` (a local input-token estimate; no provider call)
 
     Each individual API should implement the required `abstract_methods` in order to allow users to interact with a
     model of that type.
@@ -505,6 +519,39 @@ class LiteLLMWrapper(ModelBase, ABC):
             if value is not None:
                 kwargs[name] = value
         return kwargs
+
+    def estimate_tokens(
+        self, messages: MessageHistory, tools: List[Tool] | None = None
+    ) -> int:
+        """Estimate the input tokens `messages` and `tools` would use, without calling the provider.
+
+        The count comes from `litellm.token_counter`, which makes no provider call. It is
+        exact only for OpenAI models that tiktoken knows by name and substitutes a similar
+        tokenizer for others, so treat the result as an approximation. The exact figure is
+        `response.message_info.input_tokens` after a direct model call. Each image counts as
+        litellm's flat default, so no image is downloaded. A structured-output schema is not
+        counted.
+
+        Args:
+            messages: The message history that would be sent to the model.
+            tools: The tools that would be offered to the model, if any.
+
+        Returns:
+            The estimated number of input tokens.
+
+        Raises:
+            AttachmentNotSupportedError: If a message has an attachment this model does
+                not accept.
+            ValueError: If a message has a PDF attachment and litellm's catalog says the
+                model does not take PDF input, or has inline audio, which litellm cannot
+                count.
+        """
+        return litellm.token_counter(
+            model=_tokenizer_model_name(self._model_name),
+            messages=[self._to_litellm_message(m) for m in messages],
+            tools=[_to_litellm_tool(t) for t in tools] if tools else None,
+            use_default_image_token_count=True,
+        )
 
     @overload
     def _invoke(

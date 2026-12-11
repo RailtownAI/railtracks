@@ -8,6 +8,7 @@ from unittest.mock import PropertyMock, patch
 
 import litellm
 import pytest
+from litellm.constants import DEFAULT_IMAGE_TOKEN_COUNT
 from litellm.types.utils import (
     ChatCompletionDeltaToolCall,
     Delta,
@@ -22,6 +23,7 @@ from railtracks.llm import (
     AssistantMessage,
     Attachment,
     AttachmentNotSupportedError,
+    OpenAILLM,
     ToolCalls,
     UserMessage,
 )
@@ -2063,3 +2065,115 @@ class TestStructuredPreservesProviderErrors:
 
 
 # =================================== END classify_provider_error Tests ====================================
+
+
+# =================================== START estimate_tokens Tests ==================================
+class TestEstimateTokens:
+    def test_counts_the_history_as_it_would_be_sent(self, message_history):
+        wrapper = _ConcreteLiteLLMWrapperForTest(
+            model_name="anthropic/claude-sonnet-4-5"
+        )
+        with patch.object(litellm, "token_counter", return_value=42) as counter:
+            assert wrapper.estimate_tokens(message_history) == 42
+
+        counter.assert_called_once_with(
+            model="claude-sonnet-4-5",
+            messages=[wrapper._to_litellm_message(m) for m in message_history],
+            tools=None,
+            use_default_image_token_count=True,
+        )
+
+    def test_routing_prefix_does_not_change_the_estimate(self):
+        history = MessageHistory(
+            [
+                UserMessage(
+                    "Café menus: naïve crème brûlée, jalapeño piñata, Zürich. " * 5
+                )
+            ]
+        )
+        prefixed = OpenAILLM("gpt-4o")
+        bare = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4o")
+
+        assert prefixed.model_name() == "openai/gpt-4o"
+        assert prefixed.estimate_tokens(history) == bare.estimate_tokens(history)
+
+    def test_unroutable_model_name_is_counted_as_given(self, message_history):
+        wrapper = _ConcreteLiteLLMWrapperForTest(model_name="my-custom-deployment")
+        with patch.object(litellm, "token_counter", return_value=0) as counter:
+            wrapper.estimate_tokens(message_history)
+
+        assert counter.call_args.kwargs["model"] == "my-custom-deployment"
+
+    def test_counts_tools_as_they_would_be_sent(self, message_history, tool):
+        wrapper = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4o")
+        with patch.object(litellm, "token_counter", return_value=0) as counter:
+            wrapper.estimate_tokens(message_history, tools=[tool])
+
+        assert counter.call_args.kwargs["tools"] == [_to_litellm_tool(tool)]
+
+    def test_estimate_grows_with_history_and_tools(self, message_history, tool):
+        wrapper = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4o")
+        longer = MessageHistory([*message_history, UserMessage("And one more turn.")])
+
+        base = wrapper.estimate_tokens(message_history)
+
+        assert base > 0
+        assert wrapper.estimate_tokens(longer) > base
+        assert wrapper.estimate_tokens(message_history, tools=[tool]) > base
+
+    def test_each_image_counts_as_litellm_default(self):
+        wrapper = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4o")
+        image = Attachment("https://example.com/cat.png")
+        text_only = MessageHistory([UserMessage("Describe this.")])
+        with_image = MessageHistory([UserMessage("Describe this.", attachment=image)])
+
+        added = wrapper.estimate_tokens(with_image) - wrapper.estimate_tokens(text_only)
+
+        assert added == DEFAULT_IMAGE_TOKEN_COUNT
+
+    def test_attachment_the_model_does_not_accept_raises(self):
+        wrapper = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4o")
+        history = MessageHistory(
+            [
+                UserMessage(
+                    "Transcribe this.",
+                    attachment=Attachment.from_bytes(b"wav", mime_type="audio/wav"),
+                )
+            ]
+        )
+
+        with pytest.raises(AttachmentNotSupportedError):
+            wrapper.estimate_tokens(history)
+
+    def test_inline_audio_raises(self):
+        history = MessageHistory(
+            [
+                UserMessage(
+                    "Transcribe this.",
+                    attachment=Attachment.from_bytes(b"wav", mime_type="audio/wav"),
+                )
+            ]
+        )
+
+        with pytest.raises(ValueError, match="input_audio"):
+            OpenAILLM("gpt-4o").estimate_tokens(history)
+
+    def test_tool_calling_turns_are_counted(
+        self, user_message, tool_call, tool_message
+    ):
+        wrapper = _ConcreteLiteLLMWrapperForTest(model_name="gpt-4o")
+        question = MessageHistory([user_message])
+        with_tool_turn = MessageHistory(
+            [
+                user_message,
+                AssistantMessage(content=ToolCalls([tool_call])),
+                tool_message,
+            ]
+        )
+
+        assert wrapper.estimate_tokens(with_tool_turn) > wrapper.estimate_tokens(
+            question
+        )
+
+
+# =================================== END estimate_tokens Tests ====================================
