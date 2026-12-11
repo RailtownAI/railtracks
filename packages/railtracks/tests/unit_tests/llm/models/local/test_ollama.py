@@ -360,3 +360,27 @@ def test_untagged_name_does_not_match_other_tags():
     with patch("requests.get", return_value=listing):
         with pytest.raises(ProviderError, match="not available on server"):
             OllamaLLM("llama3")
+
+
+@pytest.mark.parametrize(
+    "ollama_host,expected",
+    [
+        ("0.0.0.0:11434", "http://0.0.0.0:11434"),
+        ("0.0.0.0", "http://0.0.0.0:11434"),
+        (":11435", "http://127.0.0.1:11435"),
+        ("gpu-box:8080", "http://gpu-box:8080"),
+        ("[::1]:11434", "http://[::1]:11434"),
+        ("proxy-box:8080/ollama/", "http://proxy-box:8080/ollama"),
+        ("http://gpu-box:11434", "http://gpu-box:11434"),
+        ("https://ollama.example.com/", "https://ollama.example.com"),
+    ],
+)
+def test_auto_domain_reads_ollama_host_like_ollama(
+    mock_response, ollama_host, expected
+):
+    """`OLLAMA_HOST` may omit the scheme and port, as Ollama's own CLI allows."""
+    with patch.dict(os.environ, {"OLLAMA_HOST": ollama_host}):
+        with patch("requests.get", return_value=mock_response) as mock_get:
+            ollama = OllamaLLM("test-model", domain="auto")
+    assert ollama.domain == expected
+    mock_get.assert_called_once_with(f"{expected}/api/tags")

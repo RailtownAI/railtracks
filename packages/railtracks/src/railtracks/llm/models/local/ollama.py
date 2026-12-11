@@ -1,6 +1,7 @@
 import logging
 import os
 from typing import Literal
+from urllib.parse import urlsplit
 
 import requests
 from litellm.utils import supports_function_calling
@@ -16,6 +17,7 @@ from .._model_exception_base import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_DOMAIN = "http://localhost:11434"
+DEFAULT_PORT = 11434
 CHAT_PREFIX = "ollama_chat/"
 
 
@@ -24,6 +26,19 @@ def _with_default_tag(model_name: str) -> str:
     if ":" in model_name.rsplit("/", 1)[-1]:
         return model_name
     return f"{model_name}:latest"
+
+
+def _ollama_host_url(host: str) -> str:
+    """Read an `OLLAMA_HOST` value the way Ollama does: `0.0.0.0:11434`, `0.0.0.0` and
+    `:11434` are all valid, with the scheme defaulting to `http` and the port to 11434."""
+    host = host.strip()
+    if "://" in host:
+        return host.rstrip("/")
+    parsed = urlsplit(f"http://{host}")
+    hostname = parsed.hostname or "127.0.0.1"
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
+    return f"http://{hostname}:{parsed.port or DEFAULT_PORT}{parsed.path.rstrip('/')}"
 
 
 class OllamaError(ModelError):
@@ -59,7 +74,8 @@ class OllamaLLM(LiteLLMWrapper):
             domain (Literal["default", "auto", "custom"], optional): Which Ollama server to send
                 every request to (the startup check, tool-support check, and completions).
                 - "default": Uses the default localhost domain (http://localhost:11434)
-                - "auto": Uses the OLLAMA_HOST environment variable, raises OllamaError if not set
+                - "auto": Uses the OLLAMA_HOST environment variable, read as Ollama reads it (so
+                  `0.0.0.0:11434` works without a scheme); raises OllamaError if not set
                 - "custom": Uses the provided custom_domain parameter, raises OllamaError if not provided
                 Defaults to "default".
             custom_domain (str | None, optional): Custom domain URL to use when domain is set to "custom".
@@ -109,7 +125,7 @@ class OllamaLLM(LiteLLMWrapper):
                 domain_from_env = os.getenv("OLLAMA_HOST")
                 if domain_from_env is None:
                     raise OllamaError("OLLAMA_HOST environment variable not set")
-                self.domain = domain_from_env
+                self.domain = _ollama_host_url(domain_from_env)
             case "custom":
                 if custom_domain is None:
                     raise OllamaError(
