@@ -21,7 +21,7 @@ Full documentation is at https://docs.railtracks.org/ and is reachable without a
 
 ## Setup
 
-Python 3.11+ (`requires-python = ">=3.11"`, CI runs 3.11) and [`uv`](https://docs.astral.sh/uv/).
+Python 3.11.5+ for working on this repo (root `pyproject.toml` requires `>=3.11.5` for dev tooling; the published package keeps `requires-python = ">=3.11"`, CI runs 3.11) and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync --group dev
