@@ -6,9 +6,12 @@ parameter descriptions and other documentation.
 """
 
 import re
-from typing import Dict
+from typing import Any, Dict, get_args, get_origin
 
-from .parameters import Parameter, ParameterType
+from pydantic import BaseModel
+
+from ._annotations import model_parameter, validate_nested_types
+from .parameters import ArrayParameter, Parameter, ParameterType
 
 # Section headers that can follow an "Args:" block and therefore end it. Matched
 # case-sensitively, so a lowercase parameter of the same name still parses.
@@ -138,9 +141,28 @@ def _is_google_args_header(lines: list[str], index: int) -> bool:
 def param_from_python_type(
     py_type, name: str = "", description: str | None = None, required: bool = True
 ) -> Parameter:
-    mapped_type = ParameterType.from_python_type(py_type).value
+    validate_nested_types(py_type)
+    if isinstance(py_type, type) and issubclass(py_type, BaseModel):
+        return model_parameter(py_type, name, description, required)
+    args = get_args(py_type)
+    if get_origin(py_type) is list and args:
+        return ArrayParameter(
+            name=name,
+            items=param_from_python_type(args[0], f"{name}_item"),
+            description=description,
+            required=required,
+            max_items=None,
+            additional_properties=False,
+        )
     return Parameter(
-        name=name, param_type=mapped_type, description=description, required=required
+        name=name,
+        param_type=(
+            ParameterType.from_python_type(py_type, strict=True)
+            if isinstance(py_type, type) and py_type is not Any
+            else ParameterType.from_python_type(py_type)
+        ),
+        description=description,
+        required=required,
     )
 
 

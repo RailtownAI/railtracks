@@ -20,7 +20,7 @@ async def test_message_history_not_mutated_terminal_llm(terminal_nodes):
         terminal_nodes  # All nodes can be found in ./conftest.py
     )
 
-    async def make_math_game_node(message_history: rt.llm.MessageHistory):
+    async def make_math_game_node(message_history):
         original_message_history = deepcopy(message_history)
 
         # Common parameters for node calls
@@ -91,7 +91,7 @@ async def test_message_history_not_mutated_structured_llm(structured_nodes):
         structured_nodes  # All nodes can be found in ./conftest.py
     )
 
-    async def math_proof_node(message_history: rt.llm.MessageHistory):
+    async def math_proof_node(message_history):
         original_message_history = deepcopy(message_history)
 
         # Common parameters for node calls
@@ -166,7 +166,7 @@ async def test_message_history_not_mutated_tool_call_llm(tool_calling_nodes):
         tool_calling_nodes  # All nodes can be found in ./conftest.py
     )
 
-    async def travel_summarizer_node(message_history: rt.llm.MessageHistory):
+    async def travel_summarizer_node(message_history):
         original_message_history = deepcopy(message_history)
 
         # Common parameters for node calls

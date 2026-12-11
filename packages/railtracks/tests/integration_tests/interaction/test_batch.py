@@ -27,7 +27,7 @@ async def test_parallel_calls(parallel_node, timeout_config, expected, buffer):
 exc = ValueError("This is a test exception")
 
 
-async def error_thrower(exception: Exception, is_throw):
+async def error_thrower(exception, is_throw):
     if is_throw:
         raise exception
 

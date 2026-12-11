@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from typing_extensions import Self
 
 from .._exceptions import _ColoredError
+from ._annotations import contains_enum
 from .docstring_parser import (
     count_parameter_sections,
     extract_main_description,
@@ -154,7 +155,8 @@ class Tool:
                     )
                 except ValueError as e:
                     raise ToolCreationError(
-                        f"Tool {name!r}: failed to parse schema for parameter '{param_name}': {e}",
+                        f"Tool {name!r}: failed to parse schema for parameter "
+                        f"'{param_name}': {e!r}",
                         notes=[
                             "Check that the parameter's 'type' is a valid JSON schema type."
                         ],
@@ -288,9 +290,19 @@ class Tool:
                 )
                 handler = next(h for h in handlers if h.can_handle(annotation))
 
-                param_obj = handler.create_parameter(
-                    param.name, annotation, description, required
-                )
+                try:
+                    param_obj = handler.create_parameter(
+                        param.name, annotation, description, required
+                    )
+                except ValueError as e:
+                    notes = []
+                    if contains_enum(annotation):
+                        notes.append("Describe enum values with Literal[...].")
+                    raise ToolCreationError(
+                        f"Tool {function_name!r}: invalid annotation for parameter "
+                        f"{param.name!r}: {e!r}",
+                        notes=notes,
+                    ) from e
 
                 parameters.append(param_obj)
 
@@ -318,7 +330,7 @@ class Tool:
             A Tool instance representing the MCP tool.
         """
         input_schema = getattr(tool, "inputSchema", None)
-        if not input_schema or input_schema["type"] != "object":
+        if not isinstance(input_schema, dict) or input_schema.get("type") != "object":
             raise ToolCreationError(
                 message="The inputSchema for an MCP Tool must be 'object'. ",
                 notes=[
@@ -327,20 +339,27 @@ class Tool:
             )
 
         properties = input_schema.get("properties", {})
-        required_fields = set(input_schema.get("required", []))
+        try:
+            if not isinstance(properties, dict):
+                raise TypeError("schema properties must be a dictionary")
+            required_fields = set(input_schema.get("required", []))
+        except (TypeError, ValueError) as e:
+            raise ToolCreationError(
+                f"Tool {tool.name!r}: invalid input schema: {e!r}"
+            ) from e
         param_objs = set()
         for name, prop in properties.items():
             required = name in required_fields
             try:
                 param_objs.add(parse_json_schema_to_parameter(name, prop, required))
-            except Exception as e:
-                warnings.warn(
-                    f"Tool {tool.name!r}: failed to parse schema for parameter '{name}': {e}. Falling back to basic object."
-                )
-                # Fallback to a basic object parameter if parsing fails (e.g. invalid type string)
-                param_objs.add(
-                    Parameter(name=name, param_type="object", required=required)
-                )
+            except (ValueError, TypeError, KeyError, AttributeError) as e:
+                raise ToolCreationError(
+                    f"Tool {tool.name!r}: failed to parse schema for parameter "
+                    f"'{name}': {e!r}",
+                    notes=[
+                        "Check that the parameter's 'type' is a valid JSON schema type."
+                    ],
+                ) from e
 
         return cls(name=tool.name, detail=tool.description, parameters=param_objs)
 

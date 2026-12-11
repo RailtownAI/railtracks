@@ -157,7 +157,7 @@ async def test_json_serialization_2(json_state_schema, planner_node, mock_llm):
     )
 
     @rt.function_node
-    async def planner_with_llm(llm: rt.llm.ModelBase):
+    async def planner_with_llm(llm):
         cities = []
         available_cities = ["New York", "Chicago", "Los Angeles", "Houston"]
         while True:
