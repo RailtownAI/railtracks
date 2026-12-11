@@ -7,6 +7,7 @@ import math
 import os
 import secrets
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -130,6 +131,11 @@ class TurbovecBackend:
     Vectors are normalized before indexing and searching, so inner-product scores
     have cosine semantics. Snapshots store the compressed index and its metadata
     sidecar in the same directory.
+
+    One ``asyncio.Lock`` is kept per running event loop so that the backend
+    works correctly when the same instance is used across multiple
+    ``asyncio.run()`` calls (e.g. repeated ``flow.invoke()`` calls, each of
+    which runs on its own loop).
     """
 
     def __init__(
@@ -153,7 +159,8 @@ class TurbovecBackend:
             raise ValueError("Turbovec bit_width must be 2, 3, or 4")
         self._snapshot_path = Path(snapshot_path) if snapshot_path is not None else None
         self._bit_width = bit_width
-        self._lock = asyncio.Lock()
+        self._locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+        self._locks_guard = threading.Lock()
         self._index: Any = None
         self._payloads: dict[str, dict[str, Any]] = {}
         self._id_to_uint: dict[str, int] = {}
@@ -259,6 +266,16 @@ class TurbovecBackend:
             candidate = (candidate + 1) & ((1 << 64) - 1)
         return candidate
 
+    def _lock_for_running_loop(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        with self._locks_guard:
+            lock = self._locks.get(loop)
+            if lock is None:
+                for closed in [other for other in self._locks if other.is_closed()]:
+                    del self._locks[closed]
+                lock = self._locks[loop] = asyncio.Lock()
+            return lock
+
     async def _await_thread(self, operation: Callable[[], _T]) -> tuple[_T, bool]:
         task = asyncio.create_task(asyncio.to_thread(operation))
         cancelled = False
@@ -294,7 +311,7 @@ class TurbovecBackend:
             if self._snapshot_path is not None
             else dict(payload)
         )
-        async with self._lock:
+        async with self._lock_for_running_loop():
             index = await self._ready(int(normalized.size))
             existed = id in self._payloads
             uid = self._candidate_id(id)
@@ -335,7 +352,7 @@ class TurbovecBackend:
         if top_k <= 0:
             return []
         normalized = _unit(vector)
-        async with self._lock:
+        async with self._lock_for_running_loop():
             if self._index is None or len(self._index) == 0:
                 return []
             if self._index.dim is not None and self._index.dim != normalized.size:
@@ -379,7 +396,7 @@ class TurbovecBackend:
             return results
 
     async def delete(self, id: str) -> None:
-        async with self._lock:
+        async with self._lock_for_running_loop():
             uid = self._id_to_uint.get(id)
             if id not in self._payloads or uid is None:
                 await self._flush()
@@ -403,7 +420,7 @@ class TurbovecBackend:
                 raise asyncio.CancelledError
 
     async def delete_where(self, filters: dict) -> None:
-        async with self._lock:
+        async with self._lock_for_running_loop():
             if not filters:
                 await self._flush()
                 return
@@ -443,7 +460,7 @@ class TurbovecBackend:
     async def list_where(self, filters: dict, limit: int) -> list[tuple[str, dict]]:
         if limit <= 0:
             return []
-        async with self._lock:
+        async with self._lock_for_running_loop():
             matches: list[tuple[str, dict[str, Any]]] = []
             for key, value in self._payloads.items():
                 if _matches(value, filters):
@@ -453,7 +470,7 @@ class TurbovecBackend:
             return matches
 
     async def count(self, filters: dict) -> int:
-        async with self._lock:
+        async with self._lock_for_running_loop():
             if not filters:
                 return len(self._payloads)
             return sum(
