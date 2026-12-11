@@ -934,6 +934,104 @@ def test_null_cost_surfaces_as_null_in_llm_traces(
     )
 
 
+_TOOL_TURN_SESSION = "22222222-3333-4444-5555-666666666666"
+_TOOL_TURN_AGENT = "weather-agent"
+_TOOL_CALLS = [
+    {"identifier": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}
+]
+
+
+def _tool_calling_session_events(
+    session_id: str, node_id: str, spoken_text: str | None
+) -> list[dict[str, object]]:
+    """An agent whose last LLM call is a tool-calling turn.
+
+    The same turn is the call's ``output`` and, with its tool response, part of
+    the next call's ``message_input``. With ``spoken_text`` the turn carries
+    the text the model said with its calls in a ``text`` key, as
+    ``AssistantMessage.encode`` writes it; with ``None`` the key is absent.
+    """
+    turn: dict[str, object] = {"role": "assistant", "content": _TOOL_CALLS}
+    if spoken_text is not None:
+        turn["text"] = spoken_text
+    events = _llm_session_events(session_id, node_id, f"llm-{session_id}", 0.0)
+    [response] = [e for e in events if e["event_type"] == "llm.response"]
+    response["payload"]["message_input"] = [  # type: ignore[index]
+        {"role": "user", "content": "weather in Paris?"},
+        turn,
+        {
+            "role": "tool",
+            "content": {"identifier": "c1", "name": "get_weather", "result": "sunny"},
+        },
+    ]
+    response["payload"]["output"] = turn  # type: ignore[index]
+    return events
+
+
+@pytest.mark.parametrize("spoken_text", ["Let me check.", None])
+def test_llm_traces_keep_the_spoken_text_of_a_tool_calling_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spoken_text: str | None
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    _write_events(
+        tmp_path,
+        "tool-turn",
+        *_tool_calling_session_events("tool-turn", "node-t", spoken_text),
+    )
+
+    response = TestClient(app).get("/api/v2/llm-traces")
+
+    assert response.status_code == 200
+    [row] = response.json()["rows"]
+    assert row["output"] == {
+        "role": "assistant",
+        "content": _TOOL_CALLS,
+        "text": spoken_text,
+    }
+    assert [m["text"] for m in row["inputs"]] == [None, spoken_text, None]
+    assert row["inputs"][1]["content"] == _TOOL_CALLS
+
+
+@pytest.mark.parametrize("spoken_text", ["Let me check.", None])
+def test_agent_node_detail_keeps_the_spoken_text_of_a_tool_calling_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spoken_text: str | None
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    _write_events(
+        tmp_path,
+        _TOOL_TURN_SESSION,
+        *_tool_calling_session_events(
+            _TOOL_TURN_SESSION, _TOOL_TURN_AGENT, spoken_text
+        ),
+    )
+
+    response = TestClient(app).get(
+        f"/api/v2/sessions/{_TOOL_TURN_SESSION}/nodes/{_TOOL_TURN_AGENT}"
+    )
+
+    assert response.status_code == 200
+    detail = response.json()
+    assert [m["text"] for m in detail["inputs"]] == [None, spoken_text, None]
+    assert detail["inputs"][1]["content"] == _TOOL_CALLS
+    assert detail["output"]["text"] == spoken_text
+
+
+def test_plain_output_has_null_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bare (non-message) output and a plain user message get ``text=None``."""
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    events = _llm_session_events("plain", "node-p", "llm-p", 0.0)
+    [response_event] = [e for e in events if e["event_type"] == "llm.response"]
+    response_event["payload"]["output"] = "hello"  # type: ignore[index]
+    _write_events(tmp_path, "plain", *events)
+
+    [row] = TestClient(app).get("/api/v2/llm-traces").json()["rows"]
+
+    assert row["output"] == {"role": "assistant", "content": "hello", "text": None}
+    assert row["inputs"] == [{"role": "user", "content": "hi", "text": None}]
+
+
 def _llm_failure_session_events(
     session_id: str,
     node_id: str,
