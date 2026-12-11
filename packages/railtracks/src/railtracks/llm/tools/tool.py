@@ -9,13 +9,13 @@ import inspect
 import re
 import warnings
 from collections.abc import Iterable as ABCIterable
-from enum import Enum
 from typing import Any, Callable, Dict, Iterable, List, Type
 
 from pydantic import BaseModel
 from typing_extensions import Self
 
 from .._exceptions import _ColoredError
+from ._annotations import contains_enum
 from .docstring_parser import (
     count_parameter_sections,
     extract_main_description,
@@ -296,7 +296,7 @@ class Tool:
                     )
                 except ValueError as e:
                     notes = []
-                    if isinstance(annotation, type) and issubclass(annotation, Enum):
+                    if contains_enum(annotation):
                         notes.append("Describe enum values with Literal[...].")
                     raise ToolCreationError(
                         f"Tool {function_name!r}: invalid annotation for parameter "

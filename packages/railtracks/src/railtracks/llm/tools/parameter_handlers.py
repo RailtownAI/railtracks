@@ -5,7 +5,7 @@ from typing import Any, List, Literal, Optional, Set, Tuple, Union, get_origin
 
 from pydantic import BaseModel
 
-from ._annotations import validate_nested_types
+from ._annotations import model_parameter, validate_nested_types
 from .docstring_parser import param_from_python_type
 from .parameters import (
     ArrayParameter,
@@ -150,18 +150,7 @@ class PydanticModelHandler(ParameterHandler):
         description: Optional[str],
         required: bool,
     ) -> Parameter:
-        schema = param_annotation.model_json_schema()
-        inner_params = parse_model_properties(schema)
-
-        # Use ObjectParameter instead of deprecated PydanticParameter
-        return ObjectParameter(
-            name=param_name,
-            properties=inner_params,
-            description=description,
-            required=required,
-            additional_properties=schema.get("additionalProperties", False),
-            default=schema.get("default"),
-        )
+        return model_parameter(param_annotation, param_name, description, required)
 
 
 class SequenceParameterHandler(ParameterHandler):

@@ -10,9 +10,8 @@ from typing import Any, Dict, get_args, get_origin
 
 from pydantic import BaseModel
 
-from ._annotations import validate_nested_types
-from .parameters import ArrayParameter, ObjectParameter, Parameter, ParameterType
-from .schema_parser import parse_model_properties
+from ._annotations import model_parameter, validate_nested_types
+from .parameters import ArrayParameter, Parameter, ParameterType
 
 # Section headers that can follow an "Args:" block and therefore end it. Matched
 # case-sensitively, so a lowercase parameter of the same name still parses.
@@ -144,22 +143,9 @@ def param_from_python_type(
 ) -> Parameter:
     validate_nested_types(py_type)
     if isinstance(py_type, type) and issubclass(py_type, BaseModel):
-        schema = py_type.model_json_schema()
-        return ObjectParameter(
-            name=name,
-            properties=parse_model_properties(schema),
-            description=description,
-            required=required,
-            additional_properties=schema.get("additionalProperties", False),
-            default=schema.get("default"),
-        )
+        return model_parameter(py_type, name, description, required)
     args = get_args(py_type)
-    if (
-        get_origin(py_type) is list
-        and args
-        and isinstance(args[0], type)
-        and issubclass(args[0], BaseModel)
-    ):
+    if get_origin(py_type) is list and args:
         return ArrayParameter(
             name=name,
             items=param_from_python_type(args[0], f"{name}_item"),

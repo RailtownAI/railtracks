@@ -423,15 +423,41 @@ class TestToolInferredParameterTypes:
         with pytest.raises(ToolCreationError, match="function.*value.*bytes"):
             Tool.from_function(function)
 
-    def test_enum_annotation_suggests_literal(self):
+    @pytest.mark.parametrize("kind", ["plain", "optional", "list", "nested"])
+    def test_enum_annotation_suggests_literal(self, kind):
         class Color(str, Enum):
             RED = "red"
 
-        def function(value: Color):
+        def function(value):
             return value
 
+        function.__annotations__["value"] = {
+            "plain": Color,
+            "optional": Optional[Color],
+            "list": list[Color],
+            "nested": list[Color] | None,
+        }[kind]
         with pytest.raises(ToolCreationError, match=r"Literal\["):
             Tool.from_function(function)
+
+    @pytest.mark.parametrize(
+        "annotation", [Optional[list[str]], list[int] | None, list[list[str]] | None]
+    )
+    def test_optional_lists_have_array_schemas(self, annotation):
+        def function(value):
+            return value
+
+        function.__annotations__["value"] = annotation
+        parameter = Tool.from_function(function).parameters[0]
+        schema = parameter.to_json_schema()["anyOf"][0]
+        assert schema["type"] == "array"
+        if annotation == list[list[str]] | None:
+            assert schema["items"] == {"type": "array", "items": {"type": "string"}}
+        else:
+            assert schema["items"]["type"] == (
+                "integer" if annotation == list[int] | None else "string"
+            )
+        assert parameter.required is False
 
     def test_non_enum_error_does_not_suggest_literal(self):
         with pytest.raises(ToolCreationError) as exc:
