@@ -19,6 +19,7 @@ from railtracks.events import (  # noqa: F401
     middleware,
     node,
     session,
+    tool,
 )
 from railtracks.events._base import SessionEventBase
 from railtracks.events.registry import (
@@ -56,6 +57,7 @@ class TestNamespaces:
             "middleware",
             "node",
             "session",
+            "tool",
         ]
 
 
@@ -208,6 +210,15 @@ class TestPayloadColumnsSession:
         spec = payload_columns("session")["status"]
         assert spec.kind == ColumnKind.ENUM
         assert set(spec.enum_members or ()) == {"success", "failure"}
+
+
+class TestPayloadColumnsTool:
+    def test_label_fields_and_spatial_parent_are_recorded(self):
+        cols = payload_columns("tool")
+        assert _kind(cols, "tool_call_id") == ColumnKind.STRING
+        assert _kind(cols, "tool_name") == ColumnKind.STRING
+        assert _kind(cols, "label") == ColumnKind.STRING
+        assert _kind(cols, "spatial_parent_node_id") == ColumnKind.STRING
 
 
 class TestUnknownNamespace:
