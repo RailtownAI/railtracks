@@ -16,6 +16,7 @@ The **Slot** column tells you where each middleware can be attached:
 | [Retry](list/retry.md) | Both | Re-run the wrapped call when it raises a transient error, with a configurable backoff. |
 | [Timeout](list/timeout.md) | Both | Cancel the wrapped call and raise `TimeoutError` when it exceeds a deadline. |
 | [MaxCalls](list/max_calls.md) | Both | Raise `MaxCallsExceededError` once the wrapped call has been invoked a set number of times. |
+| [CostLimit](list/cost_limit.md) | Model | Refuse model calls once the session's accumulated `total_cost` reaches a set cap. |
 | [ConversationMemory](list/conversation_memory.md) | Node | Preserve and append multi-turn conversation history across repeated invocations automatically. |
 | [ContextInjection](list/context_injection.md) | Model | Fill `{placeholder}` templates in the prompt from the active session context. |
 | [ToolOutputSummarizer](list/tool_output_summarizer.md) | Model | Summarize oversized text tool results before they are sent back to the agent model. |
