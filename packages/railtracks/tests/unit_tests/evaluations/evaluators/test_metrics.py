@@ -161,6 +161,21 @@ def test_categorical_string_and_category_inputs_produce_equivalent_categories():
         categories=[Category(name="good"), Category(name="bad")],
     )
     assert from_strings.categories == from_categories.categories
+    assert from_strings.identifier == from_categories.identifier
+    assert from_strings == from_categories
+    assert hash(from_strings) == hash(from_categories)
+
+
+def test_categorical_identifier_differs_when_category_status_differs():
+    with_pass = Categorical(
+        name="quality", categories=[Category(name="good", status="pass")]
+    )
+    with_fail = Categorical(
+        name="quality", categories=[Category(name="good", status="fail")]
+    )
+    without_status = Categorical(name="quality", categories=["good"])
+    assert with_pass.identifier != with_fail.identifier
+    assert with_pass.identifier != without_status.identifier
 
 
 def test_categorical_identifier_generation_does_not_crash_with_category_objects():

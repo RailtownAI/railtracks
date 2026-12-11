@@ -117,6 +117,20 @@ class Categorical(Metric):
     metric_type: Literal["Categorical"] = "Categorical"  # type: ignore[assignment]
     categories: list[CategoryLike]
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_categories_for_identifier(cls, values):
+        """Normalize string categories before Metric._generate_identifier hashes them."""
+        if isinstance(values, dict) and isinstance(values.get("categories"), list):
+            values = {
+                **values,
+                "categories": [
+                    _to_category(c) if isinstance(c, str) else c
+                    for c in values["categories"]
+                ],
+            }
+        return values
+
     @property
     def category_names(self) -> list[str]:
         return [str(c) for c in self.categories]
