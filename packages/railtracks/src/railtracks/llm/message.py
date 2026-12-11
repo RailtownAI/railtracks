@@ -13,6 +13,7 @@ from typing import (
     Generic,
     Literal,
     Protocol,
+    TypeGuard,
     TypeVar,
     Union,
     cast,
@@ -68,6 +69,11 @@ class MediaSink(Protocol):
 
 
 _BYTES_LIKE = (bytes, bytearray, memoryview)
+
+
+def is_part_sequence(value: object) -> TypeGuard[Sequence[object]]:
+    """Return whether a value is a sequence of items (a list, tuple or the like), not text or bytes."""
+    return isinstance(value, Sequence) and not isinstance(value, (str, *_BYTES_LIKE))
 
 
 def _modality_for_mime(mime_type: str) -> Modality:
@@ -575,7 +581,7 @@ def _to_parts(
     )
     if isinstance(content, allowed):
         return [cast(ContentPart, content)]
-    if isinstance(content, Sequence) and not isinstance(content, (str, *_BYTES_LIKE)):
+    if is_part_sequence(content):
         parts = list(content)
         for part in parts:
             if not isinstance(part, allowed):
@@ -588,7 +594,7 @@ def _to_parts(
                     f"{owner} content parts must be {expected}, but got "
                     f"{type(part).__name__}.{hint}"
                 )
-        return parts
+        return cast(list[ContentPart], parts)
     raise TypeError(
         f"{owner} content must be {expected}, or a list of them, but got "
         f"{type(content).__name__}."
@@ -701,7 +707,7 @@ class Message(Generic[_T, _TRole]):
     def __init__(
         self,
         content: object,
-        role: _TRole,
+        role: Role,
     ) -> None:
         """
         A simple class that represents a message that an LLM can read.
@@ -717,13 +723,11 @@ class Message(Generic[_T, _TRole]):
         assert isinstance(role, Role)
         if isinstance(content, str):
             content = [content]
-        elif isinstance(content, Sequence) and not isinstance(
-            content, (list, *_BYTES_LIKE)
-        ):
+        elif is_part_sequence(content) and not isinstance(content, list):
             content = list(content)
         self.validate_content(cast(_T, content))
         self._content: _T = cast(_T, content)
-        self._role = role
+        self._role = cast(_TRole, role)
 
     @classmethod
     def validate_content(cls, content: _T):
@@ -924,9 +928,7 @@ def _assistant_content(content: object) -> object:
     if isinstance(content, ToolCalls):
         return [content.text, *content] if content.text else list(content)
     # Before the BaseModel check: a ToolCall is a pydantic model, not structured output.
-    if isinstance(content, (str, Attachment, ToolCall)) or (
-        isinstance(content, Sequence) and not isinstance(content, _BYTES_LIKE)
-    ):
+    if isinstance(content, (str, Attachment, ToolCall)) or is_part_sequence(content):
         return _to_parts(content, owner="AssistantMessage", allowed=_PART_TYPES)
     return content
 

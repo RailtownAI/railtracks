@@ -4,15 +4,11 @@ import uuid
 from copy import deepcopy
 from typing import Sequence, cast
 
-from railtracks.built_nodes.llm.llm_helpers import (
-    UserInput,
-    create_message_history,
-    is_sequence_input,
-)
+from railtracks.built_nodes.llm.llm_helpers import UserInput, create_message_history
 from railtracks.built_nodes.llm.response import LLMResponse
 from railtracks.context.central import is_context_present, safe_get_runner_context
 from railtracks.llm.history import MessageHistory
-from railtracks.llm.message import Message, UserMessage
+from railtracks.llm.message import Message, UserMessage, is_part_sequence
 from railtracks.middleware.core import Middleware
 
 
@@ -120,7 +116,7 @@ class ConversationMemory(Middleware):
 
     def _append_to_history(self, history: MessageHistory, user_input: object) -> None:
         # The same rules as an agent's input on its first turn, so a mixed list raises.
-        if isinstance(user_input, (str, UserMessage)) or is_sequence_input(user_input):
+        if isinstance(user_input, (str, UserMessage)) or is_part_sequence(user_input):
             history.extend(create_message_history(cast(UserInput, user_input)))
         else:
             history.append(UserMessage(str(user_input)))
@@ -128,7 +124,7 @@ class ConversationMemory(Middleware):
     def _combine_history(
         self, existing: MessageHistory, user_input: object
     ) -> MessageHistory:
-        if is_sequence_input(user_input) and _continues(existing, user_input):
+        if is_part_sequence(user_input) and _continues(existing, user_input):
             # The caller handed back history this middleware already holds, so the
             # input supersedes the stored copy rather than being appended to it.
             combined = create_message_history(cast(UserInput, user_input))

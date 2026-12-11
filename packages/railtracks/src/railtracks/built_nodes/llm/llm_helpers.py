@@ -5,7 +5,6 @@ from typing import (
     Callable,
     Literal,
     Protocol,
-    TypeGuard,
     TypeVar,
     Union,
     cast,
@@ -40,6 +39,7 @@ from railtracks.llm.message import (
     ToolMessage,
     UserMessage,
     UserPart,
+    is_part_sequence,
 )
 from railtracks.llm.models._litellm_wrapper import classify_provider_error
 from railtracks.llm.response import INCOMPLETE_FINISH_REASONS, Response
@@ -55,13 +55,6 @@ UserInput = Union[
 ]
 """What an agent accepts: text, a message, a history, a list of messages, or a list of
 text and attachments. A list may not mix messages with text or attachments."""
-
-
-def is_sequence_input(value: object) -> TypeGuard[Sequence[object]]:
-    """Return whether an agent input is a sequence of items (a list, tuple or the like), not text."""
-    return isinstance(value, Sequence) and not isinstance(
-        value, (str, bytes, bytearray, memoryview)
-    )
 
 
 class StringLLMInvoke(Protocol):
@@ -434,7 +427,7 @@ def create_message_history(
         message_history = MessageHistory([user_input])
     elif isinstance(user_input, str):
         message_history = MessageHistory([UserMessage(user_input)])
-    elif is_sequence_input(user_input):
+    elif is_part_sequence(user_input):
         items: list[object] = list(user_input)
         if all(isinstance(msg, Message) for msg in items):
             message_history = MessageHistory(cast(list[Message], items))
