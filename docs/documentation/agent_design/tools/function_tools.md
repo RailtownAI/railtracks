@@ -129,3 +129,10 @@ Agent = rt.agent_node("agent", llm=..., tool_nodes=[fn_a, fn_b])
 Agent.tool_nodes()                            # -> [FnANode, FnBNode]
 [t.tool_info() for t in Agent.tool_nodes()]   # the Tool schemas the LLM sees
 ```
+
+## Tool costs are not tracked
+
+Railtracks records the cost of the `rt` model calls it makes, not what a function
+node spends on the APIs it calls itself. See
+[Tool and API Cost](../../../observability/agenthub/tool_cost.md) for how to track
+that spend yourself and for the open reporting-API request.

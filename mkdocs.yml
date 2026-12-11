@@ -210,6 +210,7 @@ nav:
       - AgentHub:
           - Local:
             - Current Visualizer: observability/agenthub/local_v2.md
+            - Tool and API Cost: observability/agenthub/tool_cost.md
             - Legacy Visualizer: observability/agenthub/local.md
           - Cloud: observability/agenthub/cloud.md
       - Tracking:
