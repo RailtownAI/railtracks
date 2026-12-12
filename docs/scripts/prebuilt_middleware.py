@@ -177,3 +177,34 @@ flow = rt.Flow("ChatFlow", entry_point=ChatAgent)
 # flow.invoke("What is your name?")
 # flow.invoke("What did I just ask?")  -> Agent remembers Turn 1!
 # --8<-- [end: conversation_memory]
+
+
+# --8<-- [start: strip_old_media]
+import railtracks as rt
+from railtracks.llm import (
+    AssistantMessage,
+    Attachment,
+    EchoLLM,
+    MessageHistory,
+    UserMessage,
+)
+from railtracks.prebuilt.middleware import StripOldMedia
+
+support = rt.agent_node(
+    name="Support",
+    llm=EchoLLM(),
+    model_middleware=[StripOldMedia(keep_last_turns=1)],
+)
+chart = Attachment.from_url("https://example.org/chart.png")
+history = MessageHistory(
+    [
+        UserMessage(["Check this chart", chart]),
+        AssistantMessage("Sales rose in May."),
+        UserMessage("Which month?"),
+    ]
+)
+support_flow = rt.Flow("SupportFlow", entry_point=support)
+reply = support_flow.invoke(history)
+assert "[image: chart.png, removed from context]" in reply.text
+assert history[0].attachments == [chart]
+# --8<-- [end: strip_old_media]
