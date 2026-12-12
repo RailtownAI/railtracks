@@ -254,8 +254,8 @@ def _invoker_returning(response: Response):
 
 
 async def test_response_without_text_content_raises_llmerror(monkeypatch):
-    """A reply with `content=None` (audio-only, or cut off or filtered before any text)
-    must surface as a node-terminating `LLMError` carrying the history."""
+    """A reply with `content=None` (nothing returned, or cut off or filtered before any
+    text) must surface as a node-terminating `LLMError` carrying the history."""
     response = Response(message=AssistantMessage(content=None))
     monkeypatch.setattr(llm_helpers, "ModelInvoker", _invoker_returning(response))
     invoke = llm_helpers.llm_invoke_factory(object(), None)
@@ -263,7 +263,7 @@ async def test_response_without_text_content_raises_llmerror(monkeypatch):
     with pytest.raises(LLMError) as exc:
         await invoke(_FakeNode(), "hello")
 
-    assert "no text content" in exc.value.reason
+    assert "no content" in exc.value.reason
     assert exc.value.message_history is not None
     assert exc.value.message_history[-1].text == "hello"
 
@@ -297,10 +297,12 @@ def test_empty_reply_without_early_stop_keeps_the_general_reason():
         message_info=MessageInfo(finish_reason="stop"),
     )
 
-    with pytest.raises(LLMError, match="audio or images"):
+    with pytest.raises(LLMError) as exc:
         llm_helpers.process_message(
             response, None, message_history=MessageHistory([UserMessage("hi")])
         )
+
+    assert exc.value.reason == "The model returned no content."
 
 
 @pytest.mark.parametrize("finish_reason", ["stop", "length", None])

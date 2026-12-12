@@ -53,8 +53,9 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
     """
     The handle returned by `rt.astream(...)`.
 
-    Async-iterate a `Stream` to receive the chunks (typically `str` tokens) emitted during
-    the run, then read the node's final return value from `.result`. The final result may
+    Async-iterate a `Stream` to receive the chunks emitted during the run (`str` tokens,
+    plus a `MediaChunk` for each piece of audio or image output), then read the node's
+    final return value from `.result`. The final result may
     differ from the concatenation of the chunks (e.g. when output guardrails correct the
     buffered response).
 

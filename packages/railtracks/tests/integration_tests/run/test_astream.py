@@ -10,7 +10,7 @@ from railtracks.exceptions import (
     LLMError,
     NodeCreationError,
 )
-from railtracks.llm import ToolCall
+from railtracks.llm import AssistantMessage, Attachment, MediaChunk, Response, ToolCall
 
 
 def _agent(mock_llm, response: str):
@@ -376,3 +376,48 @@ async def test_astream_timeout_raises_global_timeout_error(mock_llm):
                 _ = stream.result
 
     await rt.Flow("test_astream_timeout_raises_global_timeout_error", entry).ainvoke()
+
+
+_PCM = b"\x01\x00\x02\x00"
+
+
+@pytest.mark.asyncio
+async def test_astream_yields_media_chunks_and_middleware_sees_the_media(mock_llm):
+    """A model streaming audio surfaces each `MediaChunk` to the reader, and model
+    middleware receives the final `Response` with the assembled audio on it."""
+    audio = Attachment.from_bytes(_PCM, mime_type="audio/pcm")
+    chunks = [
+        "Hi",
+        MediaChunk(_PCM[:2], "audio/pcm"),
+        MediaChunk(_PCM[2:], "audio/pcm"),
+    ]
+
+    class AudioLLM(mock_llm):
+        async def _astream_chat(self, messages, **kwargs):
+            for chunk in chunks:
+                yield chunk
+            yield Response(
+                message=AssistantMessage(content=["Hi", audio]),
+                message_info=self.mocked_message_info,
+            )
+
+    seen: list[Response] = []
+
+    def capture(response: Response) -> Response:
+        seen.append(response)
+        return response
+
+    agent = rt.agent_node(
+        name="Speaker",
+        system_message="speak",
+        llm=AudioLLM(),
+        model_middleware=[rt.post_llm(capture)],
+    )
+
+    stream = rt.astream(agent, user_input="go")
+    received = [chunk async for chunk in stream]
+
+    assert received == chunks
+    assert [r.attachments for r in seen] == [[audio]]
+    assert stream.result.text == "Hi"
+    assert stream.result.message_history[-1].attachments == [audio]

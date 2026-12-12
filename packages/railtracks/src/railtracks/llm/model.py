@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from .history import MessageHistory
 from .providers import ModelProvider
-from .response import Response
+from .response import Response, StreamItem
 from .retries.base import RetryApproach
 from .tools import Tool
 
@@ -91,17 +91,21 @@ class ModelBase(ABC):
 
     async def astream_chat(
         self, messages: MessageHistory
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         """
         Chat with the model, streaming the response.
 
         Returns an async generator that yields `str` token chunks as they arrive, followed by a
-        single final `Response` object containing the complete message (and usage info).
+        single final `Response` object containing the complete message (and usage info). A
+        model asked for audio or image output also yields `MediaChunk`s; a text-only reply
+        never does.
 
         ```python
         async for item in model.astream_chat(MessageHistory([UserMessage("hi")])):
             if isinstance(item, str):
                 ...  # token chunk
+            elif isinstance(item, MediaChunk):
+                ...  # audio or image bytes
             else:
                 final = item  # the terminal Response
         ```
@@ -110,34 +114,37 @@ class ModelBase(ABC):
             messages: The conversation so far, as a `MessageHistory`.
 
         Yields:
-            str | Response: `str` token chunks, then one final complete `Response`.
+            StreamItem: `str` token chunks and any `MediaChunk`s, then one final complete
+            `Response`.
         """
         async for item in self._astream_chat(messages):
             yield item
 
     async def astream_chat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         """
         Chat with the model using tools, streaming the response.
 
-        Yields `str` content chunks as they arrive, followed by a single final `Response`. The
-        final `Response` contains either the complete assistant text or the requested tool
-        calls (tool-call deltas are accumulated internally and are not yielded as chunks).
+        Yields `str` content chunks (and any `MediaChunk`s) as they arrive, followed by a
+        single final `Response`. The final `Response` contains the complete assistant text,
+        any media and any requested tool calls (tool-call deltas are accumulated internally
+        and are not yielded as chunks).
 
         Args:
             messages: The conversation so far, as a `MessageHistory`.
             tools: The tools to make available to the model.
 
         Yields:
-            str | Response: `str` content chunks, then one final complete `Response`.
+            StreamItem: `str` content chunks and any `MediaChunk`s, then one final complete
+            `Response`.
         """
         async for item in self._astream_chat_with_tools(messages, tools):
             yield item
 
     async def astream_structured(
         self, messages: MessageHistory, schema: Type[BaseModel]
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         """
         Structured interaction with the model, streaming the response.
 
@@ -152,7 +159,7 @@ class ModelBase(ABC):
             schema: The pydantic model the response must conform to.
 
         Yields:
-            str | Response: raw JSON `str` chunks, then one final complete `Response`.
+            StreamItem: raw JSON `str` chunks, then one final complete `Response`.
         """
         async for item in self._astream_structured(messages, schema):
             yield item
@@ -187,25 +194,26 @@ class ModelBase(ABC):
 
     # Note: the _astream_* methods are deliberately NOT abstract so that existing ModelBase
     # subclasses keep working; subclasses that support streaming should override them with
-    # async generator implementations yielding `str` chunks followed by a final `Response`.
+    # async generator implementations yielding `str` and `MediaChunk` items followed by a
+    # final `Response`.
 
     def _astream_chat(
         self, messages: MessageHistory
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         raise NotImplementedError(
             f"{type(self).__name__} does not support streamed chat calls."
         )
 
     def _astream_chat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         raise NotImplementedError(
             f"{type(self).__name__} does not support streamed tool-calling calls."
         )
 
     def _astream_structured(
         self, messages: MessageHistory, schema: Type[BaseModel]
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         raise NotImplementedError(
             f"{type(self).__name__} does not support streamed structured calls."
         )

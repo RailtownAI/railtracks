@@ -13,7 +13,7 @@ Streaming is requested at the call site rather than baked into the agent, so the
 
 `rt.astream` targets **[agent nodes](../../documentation/agent_design/overview.md#agent-node) only**. Passing a [`function_node`](../../documentation/agent_design/tools/function_tools.md#what-a-function-node-is) (or any non-agent node) raises an error; run those with `rt.call` and reach for `rt.astream` on the agent inside them.
 
-`rt.astream` returns a `Stream`, an async iterator that yields only the `str` chunks. The final result is kept separate and read from `.result` once the stream is exhausted, so a chunk is never confused with the final value:
+`rt.astream` returns a `Stream`, an async iterator that yields the `str` chunks (plus a `MediaChunk` for each piece of audio or image output, see [Streaming audio and images](#streaming-audio-and-images)). The final result is kept separate and read from `.result` once the stream is exhausted, so a chunk is never confused with the final value:
 
 ```python
 --8<-- "docs/scripts/streaming.py:astream_basic"
@@ -34,7 +34,25 @@ A few details worth knowing:
 - **Errors.** If the node fails mid-stream, the exception is raised out of the `async for` loop (or the `await`), just as it is with `rt.call`.
 - **Early exit.** Breaking out of the loop does not cancel the run; it finishes in the background. Await the stream afterwards to collect the final result.
 - **Timeouts.** The session `timeout` applies to the whole streamed run as a wall-clock limit.
-- **Tool calling.** Token streaming works with tool calling on every provider whose model supports both, including OpenAI, Anthropic, and Gemini. The tool-request turn itself yields no chunks (a tool call is not streamable text); the turns around it stream normally. If a model cannot stream tool calls, that call falls back to a buffered model call (with a logged warning) and the final result is unaffected.
+- **Tool calling.** Token streaming works with tool calling on every provider whose model supports both, including OpenAI, Anthropic, and Gemini. The tool calls themselves are not yielded as chunks; they arrive whole on the final result. Any text the model speaks alongside them still streams, as do the turns around them. If a model cannot stream tool calls, that call falls back to a buffered model call (with a logged warning) and the final result is unaffected.
+
+### Streaming audio and images
+
+A model asked for audio or image output streams it as `rt.llm.MediaChunk`s, between the text chunks. A model that returns only text never yields one, so existing code needs no change unless it switches to a media model and treats every chunk as a string. Each chunk has:
+
+| Field | Holds |
+|---|---|
+| `data` | The bytes this chunk adds. Audio arrives as many chunks to play in order; an image arrives whole, in one chunk. |
+| `mime_type` | The MIME type, from the requested audio format or the bytes themselves. OpenAI streams audio as `"audio/pcm"`: headerless 16-bit mono PCM at 24 kHz. |
+| `modality` | What the chunk holds, from its MIME type, as for an `Attachment`: `"audio"`, `"image"`, `"video"`, `"document"` or `"file"`. |
+
+An audio reply's transcript is its text, so it streams as ordinary `str` chunks alongside the audio.
+
+```python
+--8<-- "docs/scripts/streaming.py:astream_media"
+```
+
+OpenAI streams audio in the `pcm16` format only, and rejects a streamed request that asks for another. The final result holds the same media as a buffered call: each image, and the whole clip as one audio [`Attachment`](../../documentation/agent_design/llms/modalities.md#the-attachment-object), with the transcript as its text when the model spoke no other text. An agent with an `output_schema` streams no media, since its result is your pydantic model. When the conversation continues, the reply is sent back to the model as its text only, since chat APIs reject audio and images in an assistant turn.
 
 ### Streaming inside a `@function_node`
 

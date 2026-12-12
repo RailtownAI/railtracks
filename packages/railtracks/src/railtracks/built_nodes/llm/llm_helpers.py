@@ -369,10 +369,7 @@ def process_message(
                 f"(finish_reason={response.finish_reason!r})."
             )
         else:
-            reason = (
-                "The model returned no text content. This can happen when the model "
-                "answers with only audio or images, which are not supported."
-            )
+            reason = "The model returned no content."
     else:
         expected = "text" if schema is None else f"text or {schema.__name__}"
         reason = (

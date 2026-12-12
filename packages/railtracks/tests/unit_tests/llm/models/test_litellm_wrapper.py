@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import gc
 import logging
 import threading
@@ -44,7 +45,7 @@ from railtracks.llm.models._litellm_wrapper import (
 )
 from railtracks.llm.models._model_exception_base import ModelError
 from railtracks.llm.providers import ModelProvider
-from railtracks.llm.response import MessageInfo, Response
+from railtracks.llm.response import MediaChunk, MessageInfo, Response
 from railtracks.llm.retries import FixedRetry
 from railtracks.llm.tools.tool import ToolCreationError
 
@@ -2164,3 +2165,522 @@ def test_base_message_with_a_tool_call_list_is_sent_as_tool_calls(mock_litellm_w
     )
     assert [tc.id for tc in wire["tool_calls"]] == ["c1"]
     assert wire["content"] == ""
+
+
+# ================= START media output tests =========================================
+
+_PCM_A = b"\x01\x00\x02\x00"
+_PCM_B = b"\x03\x00\x04\x00"
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+_PNG_URI = "data:image/png;base64," + base64.b64encode(_PNG).decode()
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def _media_chunk(*, content=None, audio=None, images=None, tool_calls=None):
+    """A stream chunk carrying audio or images the way litellm's `Delta` holds them."""
+    return ModelResponseStream(
+        model="mock-model",
+        choices=[
+            StreamingChoices(
+                index=0,
+                delta=Delta(
+                    content=content, audio=audio, images=images, tool_calls=tool_calls
+                ),
+            )
+        ],
+    )
+
+
+def _image_item(url: str) -> dict:
+    return {"type": "image_url", "image_url": {"url": url}, "index": 0}
+
+
+def _stream_items(wrapper, chunks):
+    """Run `_stream_handler_base` over `chunks`, returning (chunk items, final Response)."""
+    items = list(wrapper._stream_handler_base(iter(chunks), 0.0))
+    final = items.pop()
+    assert isinstance(final, Response)
+    return items, final
+
+
+def _audio_wrapper(mock_litellm_wrapper, audio_format: str | None = "pcm16"):
+    wrapper = mock_litellm_wrapper()
+    if audio_format is not None:
+        wrapper._extra_completion_kwargs = {
+            "modalities": ["text", "audio"],
+            "audio": {"voice": "alloy", "format": audio_format},
+        }
+    return wrapper
+
+
+def _audio_reply(data: str, transcript: str = "hi") -> ModelResponse:
+    """A buffered reply whose only output is audio."""
+    return ModelResponse(
+        choices=[
+            {
+                "message": {
+                    "content": None,
+                    "audio": {
+                        "id": "audio_1",
+                        "data": data,
+                        "transcript": transcript,
+                        "expires_at": 0,
+                    },
+                },
+                "finish_reason": "stop",
+            }
+        ]
+    )
+
+
+class TestMediaOutput:
+    """#1710: audio and images a model returns reach the caller, streamed or not."""
+
+    def test_streamed_audio_yields_media_chunks_then_one_attachment(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        chunks = [
+            _media_chunk(audio={"id": "audio_1", "transcript": "Hel"}),
+            _media_chunk(audio={"data": _b64(_PCM_A), "transcript": "lo"}),
+            _media_chunk(audio={"data": _b64(_PCM_B)}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == [
+            "Hel",
+            "lo",
+            MediaChunk(_PCM_A, "audio/pcm"),
+            MediaChunk(_PCM_B, "audio/pcm"),
+        ]
+        assert [item.modality for item in items[2:]] == ["audio", "audio"]
+        assert final.message.content == [
+            "Hello",
+            Attachment.from_bytes(_PCM_A + _PCM_B, mime_type="audio/pcm"),
+        ]
+        assert final.text == "Hello"
+        assert [a.modality for a in final.attachments] == ["audio"]
+
+    def test_a_transcript_after_written_text_is_not_streamed(
+        self, mock_litellm_wrapper
+    ):
+        """The reply keeps the written text, so the stream must not add the transcript."""
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        chunks = [
+            _media_chunk(
+                content="Hello", audio={"data": _b64(_PCM_A), "transcript": "Hello"}
+            ),
+            _media_chunk(audio={"transcript": "!"}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == ["Hello", MediaChunk(_PCM_A, "audio/pcm")]
+        assert final.text == "Hello"
+
+    @pytest.mark.parametrize(
+        ("mime_type", "modality"),
+        [
+            ("audio/pcm", "audio"),
+            (" Image/PNG ", "image"),
+            ("application/pdf", "document"),
+            ("video/mp4", "video"),
+            ("application/zip", "file"),
+        ],
+    )
+    def test_media_chunk_modality_comes_from_its_mime_type(self, mime_type, modality):
+        chunk = MediaChunk(b"\x00", mime_type)
+
+        assert chunk.modality == modality
+        assert chunk.mime_type == mime_type.strip().lower()
+
+    @pytest.mark.parametrize("mime_type", ["pcm16", "", "application/pdf; x=1"])
+    def test_media_chunk_rejects_a_mime_type_that_is_not_type_slash_subtype(
+        self, mime_type
+    ):
+        with pytest.raises(ValueError, match="bare 'type/subtype'"):
+            MediaChunk(b"\x00", mime_type)
+
+    def test_media_chunk_rejects_a_missing_mime_type(self):
+        with pytest.raises(TypeError, match="must be a str"):
+            MediaChunk(b"\x00", None)  # type: ignore[arg-type]
+
+    def test_streamed_image_yields_one_chunk_and_keeps_text(self, mock_litellm_wrapper):
+        wrapper = mock_litellm_wrapper()
+        chunks = [
+            _delta_chunk(content="Here it is."),
+            _media_chunk(images=[_image_item(_PNG_URI)]),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == ["Here it is.", MediaChunk(_PNG, "image/png")]
+        assert final.message.content == ["Here it is.", Attachment(_PNG_URI)]
+
+    def test_streamed_text_never_yields_media_chunks(self, mock_litellm_wrapper):
+        wrapper = mock_litellm_wrapper()
+        chunks = [_delta_chunk(content="4"), _delta_chunk(finish_reason="stop")]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == ["4"]
+        assert final.message.content == ["4"]
+
+    def test_streamed_and_non_streamed_replies_hold_the_same_content(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        streamed = [
+            _media_chunk(audio={"data": _b64(_PCM_A), "transcript": "Hi"}),
+            _media_chunk(audio={"data": _b64(_PCM_B), "transcript": " there"}),
+            _media_chunk(images=[_image_item(_PNG_URI)]),
+            _delta_chunk(finish_reason="stop"),
+        ]
+        buffered = ModelResponse(
+            choices=[
+                {
+                    "message": {
+                        "content": None,
+                        "audio": {
+                            "id": "audio_1",
+                            "data": _b64(_PCM_A + _PCM_B),
+                            "transcript": "Hi there",
+                            "expires_at": 0,
+                        },
+                        "images": [_image_item(_PNG_URI)],
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        )
+
+        _items, final = _stream_items(wrapper, streamed)
+        chat = wrapper._chat_handle_base(buffered, MessageInfo())
+        with_tools = wrapper._chat_with_tools_handler_base(buffered, MessageInfo())
+
+        assert final.message.content == [
+            "Hi there",
+            Attachment.from_bytes(_PCM_A + _PCM_B, mime_type="audio/pcm"),
+            Attachment(_PNG_URI),
+        ]
+        assert chat.message.content == final.message.content
+        assert with_tools.message.content == final.message.content
+
+    def test_tool_call_turn_keeps_its_images_before_the_calls(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = mock_litellm_wrapper()
+        raw = ModelResponse(
+            choices=[
+                {
+                    "message": {
+                        "content": "Drawn.",
+                        "images": [_image_item(_PNG_URI)],
+                        "tool_calls": [
+                            {
+                                "id": "c1",
+                                "type": "function",
+                                "function": {"name": "save", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        )
+
+        response = wrapper._chat_with_tools_handler_base(raw, MessageInfo())
+
+        assert response.message.content == [
+            "Drawn.",
+            Attachment(_PNG_URI),
+            ToolCall(identifier="c1", name="save", arguments={}),
+        ]
+
+    def test_text_in_the_same_delta_as_a_tool_call_is_kept(self, mock_litellm_wrapper):
+        wrapper = mock_litellm_wrapper()
+        chunks = [
+            _delta_chunk(
+                content="Checking.",
+                tool_calls=[
+                    _tool_delta(call_id="c1", name="get_weather", arguments="{}")
+                ],
+            ),
+            _delta_chunk(finish_reason="tool_calls"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == ["Checking."]
+        assert final.message.content == [
+            "Checking.",
+            ToolCall(identifier="c1", name="get_weather", arguments={}),
+        ]
+
+    @pytest.mark.parametrize(
+        "audio_format,mime_type",
+        [
+            ("wav", "audio/wav"),
+            ("mp3", "audio/mpeg"),
+            ("pcm16", "audio/pcm"),
+            (" PCM16 ", "audio/pcm"),
+        ],
+    )
+    def test_requested_audio_format_names_the_mime_type(
+        self, mock_litellm_wrapper, audio_format, mime_type
+    ):
+        wrapper = _audio_wrapper(mock_litellm_wrapper, audio_format)
+
+        assert wrapper._output_audio_mime() == mime_type
+
+    def test_audio_without_a_requested_format_is_sniffed(self, mock_litellm_wrapper):
+        wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 24
+        wrapper = _audio_wrapper(mock_litellm_wrapper, None)
+        raw = ModelResponse(
+            choices=[
+                {
+                    "message": {
+                        "content": None,
+                        "audio": {
+                            "id": "audio_1",
+                            "data": _b64(wav),
+                            "transcript": "",
+                            "expires_at": 0,
+                        },
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        )
+
+        response = wrapper._chat_handle_base(raw, MessageInfo())
+
+        assert [a.mime_type for a in response.attachments] == ["audio/wav"]
+
+    def test_an_assistant_turn_is_sent_back_without_its_media(
+        self, mock_litellm_wrapper
+    ):
+        """OpenAI rejects audio in an assistant message, so a second turn after an
+        audio reply must send only the reply's text (its transcript)."""
+        wrapper = mock_litellm_wrapper()
+        audio = Attachment.from_bytes(_PCM_A, mime_type="audio/pcm")
+        call = ToolCall(identifier="c1", name="save", arguments={})
+
+        reply = wrapper._to_litellm_message(AssistantMessage(["Hello", audio]))
+        turn = AssistantMessage(["Saved.", audio, call])
+        turn.raw_litellm_message = {
+            "audio": {"id": "audio_1", "data": _b64(_PCM_A)},
+            "images": [_image_item(_PNG_URI)],
+            "provider_specific_fields": {"kept": True},
+        }
+        tool_turn = wrapper._to_litellm_message(turn)
+        image = Attachment(_PNG_URI)
+        user = wrapper._to_litellm_message(UserMessage(["Look", image]))
+
+        assert reply["content"] == "Hello"
+        assert tool_turn["content"] == "Saved."
+        assert [tc.id for tc in tool_turn["tool_calls"]] == ["c1"]
+        assert "audio" not in tool_turn and "images" not in tool_turn
+        assert tool_turn["provider_specific_fields"] == {"kept": True}
+        assert [part["type"] for part in user["content"]] == ["text", "image_url"]
+
+    @pytest.mark.parametrize("audio_format", ["pcm_16000", "audio/wav", "", None, 3])
+    def test_unknown_audio_format_falls_back_to_sniffing(
+        self, mock_litellm_wrapper, audio_format
+    ):
+        wrapper = mock_litellm_wrapper()
+        wrapper._extra_completion_kwargs = {"audio": {"format": audio_format}}
+
+        response = wrapper._chat_handle_base(_audio_reply(_b64(_PCM_A)), MessageInfo())
+
+        assert wrapper._output_audio_mime() is None
+        assert [a.mime_type for a in response.attachments] == ["audio/pcm"]
+
+    @pytest.mark.parametrize("data", ["abc", "a"])
+    def test_malformed_audio_is_skipped_and_the_text_kept(
+        self, mock_litellm_wrapper, data, caplog
+    ):
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        chunks = [
+            _media_chunk(audio={"data": data, "transcript": "hi"}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        with caplog.at_level(logging.WARNING):
+            buffered = wrapper._chat_handle_base(_audio_reply(data), MessageInfo())
+            items, streamed = _stream_items(wrapper, chunks)
+
+        assert buffered.message.content == ["hi"]
+        assert items == ["hi"]
+        assert streamed.message.content == ["hi"]
+        assert "Skipping audio the model returned" in caplog.text
+
+    def test_audio_delta_without_data_or_transcript_yields_nothing(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        chunks = [
+            _media_chunk(audio={"id": "audio_1"}),
+            _media_chunk(audio={"expires_at": 123}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == []
+        assert final.attachments == []
+
+    def test_streamed_audio_without_a_format_is_sniffed_from_its_first_bytes(
+        self, mock_litellm_wrapper
+    ):
+        """PCM starting `00 00 01 00` also matches the `.ico` header; it stays audio."""
+        wrapper = _audio_wrapper(mock_litellm_wrapper, None)
+        first = b"\x00\x00\x01\x00" + b"\x02\x00" * 4
+        chunks = [
+            _media_chunk(audio={"data": _b64(first)}),
+            _media_chunk(audio={"data": _b64(_PCM_B)}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert [item.mime_type for item in items] == ["audio/pcm", "audio/pcm"]
+        assert [(a.mime_type, a.data) for a in final.attachments] == [
+            ("audio/pcm", first + _PCM_B)
+        ]
+
+    def test_buffered_pcm_that_looks_like_an_icon_stays_audio(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = _audio_wrapper(mock_litellm_wrapper, None)
+        pcm = b"\x00\x00\x01\x00" + b"\x02\x00" * 4
+        raw = _audio_reply(_b64(pcm))
+
+        response = wrapper._chat_handle_base(raw, MessageInfo())
+
+        assert [(a.mime_type, a.modality) for a in response.attachments] == [
+            ("audio/pcm", "audio")
+        ]
+
+    def test_buffered_audio_with_blank_data_adds_no_attachment(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+
+        response = wrapper._chat_handle_base(_audio_reply("  "), MessageInfo())
+
+        assert response.message.content == ["hi"]
+
+    def test_url_images_are_kept_without_a_chunk(self, mock_litellm_wrapper):
+        wrapper = mock_litellm_wrapper()
+        url = "https://example.com/cat.png"
+        chunks = [
+            _media_chunk(images=[_image_item(url)]),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == []
+        assert final.message.content == [Attachment.from_url(url)]
+
+    @pytest.mark.parametrize(
+        "item",
+        [
+            _image_item("packages/railtracks/pyproject.toml"),
+            _image_item(""),
+            {"type": "image_url", "index": 0},
+            _image_item("data:image/png;base64,"),
+        ],
+    )
+    def test_images_that_are_not_a_data_uri_or_a_url_are_skipped(
+        self, mock_litellm_wrapper, item, caplog
+    ):
+        """A model's reply must never make railtracks read a local file."""
+        wrapper = mock_litellm_wrapper()
+        chunks = [
+            _delta_chunk(content="Done."),
+            _media_chunk(images=[item]),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        with caplog.at_level(logging.WARNING):
+            items, final = _stream_items(wrapper, chunks)
+
+        assert items == ["Done."]
+        assert final.message.content == ["Done."]
+        assert "Skipping an image the model returned" in caplog.text
+
+    def test_a_delta_on_the_finishing_chunk_is_kept(self, mock_litellm_wrapper):
+        wrapper = mock_litellm_wrapper()
+        last = ModelResponseStream(
+            model="mock-model",
+            choices=[
+                StreamingChoices(
+                    index=0,
+                    delta=Delta(content="Done.", images=[_image_item(_PNG_URI)]),
+                    finish_reason="stop",
+                )
+            ],
+        )
+
+        items, final = _stream_items(wrapper, [last])
+
+        assert items == ["Done.", MediaChunk(_PNG, "image/png")]
+        assert final.message.content == ["Done.", Attachment(_PNG_URI)]
+        assert final.finish_reason == "stop"
+
+    def test_streamed_tool_call_turn_keeps_its_media(self, mock_litellm_wrapper):
+        wrapper = mock_litellm_wrapper()
+        chunks = [
+            _media_chunk(
+                content="Drawn.",
+                images=[_image_item(_PNG_URI)],
+                tool_calls=[_tool_delta(call_id="c1", name="save", arguments="{}")],
+            ),
+            _delta_chunk(finish_reason="tool_calls"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == ["Drawn.", MediaChunk(_PNG, "image/png")]
+        assert final.message.content == [
+            "Drawn.",
+            Attachment(_PNG_URI),
+            ToolCall(identifier="c1", name="save", arguments={}),
+        ]
+
+    def test_structured_stream_yields_no_media(self, mock_litellm_wrapper):
+        class _Reply(BaseModel):
+            answer: str
+
+        wrapper = mock_litellm_wrapper()
+        chunks = [
+            _delta_chunk(content='{"answer": "ok"}'),
+            _media_chunk(images=[_image_item(_PNG_URI)]),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items = list(wrapper._stream_handler_base(iter(chunks), 0.0, _Reply))
+
+        assert items[:-1] == ['{"answer": "ok"}']
+        assert items[-1].message.content == _Reply(answer="ok")
+
+    def test_an_assistant_turn_with_only_media_is_sent_as_empty_text(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = mock_litellm_wrapper()
+
+        wire = wrapper._to_litellm_message(AssistantMessage([Attachment(_PNG_URI)]))
+
+        assert wire["content"] == ""
+
+
+# ================= END media output tests ===========================================

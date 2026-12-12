@@ -20,7 +20,7 @@ from railtracks.exceptions.errors import LLMError
 from railtracks.llm.history import MessageHistory
 from railtracks.llm.middleware import ModelMiddleware
 from railtracks.llm.model import ModelBase
-from railtracks.llm.response import Response
+from railtracks.llm.response import MediaChunk, Response, StreamItem
 from railtracks.llm.tools.tool import Tool
 from railtracks.middleware.chain import MiddlewareChain
 from railtracks.scope_manager import ScopeManager, null_scope_manager
@@ -60,26 +60,33 @@ def _stream_queue_if_enabled(
 
 
 async def _drain_to_queue(
-    model_stream: AsyncIterator[str | Response],
+    model_stream: AsyncIterator[StreamItem],
     queue: asyncio.Queue[Any],
     messages: MessageHistory | None = None,
 ) -> Response:
     """
-    Consumes a model token stream, forwarding each `str` chunk onto the astream queue and
-    returning the terminal `Response`.
+    Consumes a model stream, forwarding each chunk (`str` text or a `MediaChunk`) onto the
+    astream queue and returning the terminal `Response`.
 
     Mirrors the buffered call's fail-fast contract: if the stream ends without producing a
-    `Response`, an `LLMError` is raised rather than returning a partial result. `messages` is
+    `Response`, or yields an item of another type, an `LLMError` is raised rather than
+    returning a partial result. `messages` is
     attached to that error so the streaming failure carries the same context as a buffered one.
     """
-    final: Any = None
+    final: Response | None = None
     async for item in model_stream:
-        if isinstance(item, str):
+        if isinstance(item, Response):
+            final = item
+        elif isinstance(item, (str, MediaChunk)):
             queue.put_nowait(("chunk", item))
         else:
-            final = item
+            raise LLMError(
+                reason=f"The stream yielded a {type(item).__name__}; expected str, "
+                "MediaChunk or a final Response.",
+                message_history=messages,
+            )
 
-    if not isinstance(final, Response):
+    if final is None:
         raise LLMError(
             reason="The stream did not yield a final Response object.",
             message_history=messages,
