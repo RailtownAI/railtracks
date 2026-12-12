@@ -1,4 +1,5 @@
-from typing import Literal, TypeVar
+from dataclasses import dataclass, field
+from typing import Literal, TypeAlias, TypeVar, Union
 
 from pydantic import BaseModel
 
@@ -71,6 +72,28 @@ class MessageInfo:
 
 
 _T = TypeVar("_T", bound=Content)
+
+
+@dataclass(frozen=True)
+class MediaChunk:
+    """A piece of media a model streams, yielded between the text chunks.
+
+    Audio arrives as many chunks, to be played or saved in order. An image arrives whole,
+    in one chunk. The final `Response` holds the same media, assembled into attachments.
+
+    Attributes:
+        modality: `"audio"` or `"image"`.
+        data: The bytes this chunk adds. Empty for an audio chunk that carries only
+            transcript text.
+        mime_type: The MIME type, or None when unknown. Streamed OpenAI audio is
+            `"audio/pcm"`: headerless 16-bit little-endian mono PCM at 24 kHz.
+        transcript: For audio, the part of the spoken text this chunk adds.
+    """
+
+    modality: Literal["audio", "image"]
+    data: bytes = field(repr=False)
+    mime_type: str | None = None
+    transcript: str = ""
 
 
 class Response:
@@ -182,3 +205,7 @@ class Response:
     def encode(self):
         # TODO: implement a more expansive serialization of the message info and message content, if needed
         return {"message": self._message}
+
+
+StreamItem: TypeAlias = Union[str, MediaChunk, Response]
+"""An item a model stream yields: text and media chunks, then one final `Response`."""

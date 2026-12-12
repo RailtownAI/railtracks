@@ -41,7 +41,7 @@ from .models._model_exception_base import (
     UnsupportedHyperparameterError,
 )
 from .providers import ModelProvider
-from .response import Response
+from .response import MediaChunk, Response, StreamItem
 from .tools import (
     ArrayParameter,
     ObjectParameter,
@@ -99,4 +99,6 @@ __all__ = [
     "RefParameter",
     "retries",
     "Response",
+    "MediaChunk",
+    "StreamItem",
 ]

@@ -57,7 +57,7 @@ flowchart LR
 
 ```
 
-As you can imagine, covering all of these different paths while maintaining a relatively flexbile and developer friendly public API for any framework would be challening. Therefore, currently for the agents built using our framework we support **text**, **images**, **PDF documents**, **audio** and **video** for input and **only text** as output. This won't prevent users from having an image generation model wrapped inside a **`Tool`** and giving the agent access to this.
+As you can imagine, covering all of these different paths while maintaining a relatively flexbile and developer friendly public API for any framework would be challening. Therefore, currently for the agents built using our framework we support **text**, **images**, **PDF documents**, **audio** and **video** for input, and **text**, plus **audio** and **images** from models that produce them, as output (see [Audio and image output](#audio-and-image-output)). A model that cannot produce an output itself can still be wrapped in a **`Tool`**, such as an image generation model the agent calls.
 
 If you would like to see other modalities supported on either input or output side of the equation, we'd welcome your contributions or discussions for such feature requests.
 
@@ -139,6 +139,18 @@ Each provider class sends only the modalities checked against its litellm route.
 The model itself must still support what is sent: a PDF to a model without PDF input, or audio to an OpenAI model that isn't an audio model, is rejected by litellm's catalog check or by the provider.
 
 ---
+## Audio and image output
+
+Some models reply with audio or images, such as OpenAI's audio models or Gemini's image models. Ask for it with the provider's own options, which railtracks passes through to the model:
+
+```python
+--8<-- "docs/scripts/multimodal.py:audio_output"
+```
+
+The reply holds the media as [`Attachment`](#the-attachment-object) parts after its text, so read it with `.attachments`. An audio reply with no text of its own takes the audio's transcript as its text, so `.text` gives what the model said. When the conversation continues, the reply is sent back to the model as its text only, since chat APIs reject audio and images in an assistant turn. To receive the media as it is generated, see [Streaming audio and images](../../../integrations/llms/streaming.md#streaming-audio-and-images).
+
+---
+
 ## Text and attachments in order
 `attachment=` places every attachment after the text. When the position matters, for example "this chart, then that one", pass the content as a list of text and `Attachment`s instead. The model receives them in that order:
 

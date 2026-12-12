@@ -41,3 +41,30 @@ async def main_nested():
     # the function node is buffered (rt.call); only the agent inside it streams
     text = await rt.call(head, "Write a short poem about rain.")
 # --8<-- [end: astream_nested]
+
+
+# --8<-- [start: astream_media]
+Narrator = rt.agent_node(
+    name="Narrator",
+    llm=rt.llm.OpenAILLM(
+        "gpt-audio-1.5",
+        modalities=["text", "audio"],
+        audio={"voice": "alloy", "format": "pcm16"},  # the only format OpenAI streams
+    ),
+    system_message="You read text aloud.",
+)
+
+
+async def main_media():
+    stream = rt.astream(Narrator, user_input="Read a short poem about rain aloud.")
+    audio = bytearray()
+    async for chunk in stream:
+        if isinstance(chunk, rt.llm.MediaChunk):
+            audio += chunk.data  # 24 kHz 16-bit mono PCM, ready for a player
+            print(chunk.transcript, end="", flush=True)
+        else:
+            print(chunk, end="", flush=True)
+
+    final = stream.result
+    clip = final.attachments[0]  # the whole clip as one audio Attachment
+# --8<-- [end: astream_media]

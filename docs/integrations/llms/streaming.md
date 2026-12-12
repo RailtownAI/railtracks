@@ -13,7 +13,7 @@ Streaming is requested at the call site rather than baked into the agent, so the
 
 `rt.astream` targets **[agent nodes](../../documentation/agent_design/overview.md#agent-node) only**. Passing a [`function_node`](../../documentation/agent_design/tools/function_tools.md#what-a-function-node-is) (or any non-agent node) raises an error; run those with `rt.call` and reach for `rt.astream` on the agent inside them.
 
-`rt.astream` returns a `Stream`, an async iterator that yields only the `str` chunks. The final result is kept separate and read from `.result` once the stream is exhausted, so a chunk is never confused with the final value:
+`rt.astream` returns a `Stream`, an async iterator that yields the `str` chunks (plus a `MediaChunk` for each piece of audio or image output, see [Streaming audio and images](#streaming-audio-and-images)). The final result is kept separate and read from `.result` once the stream is exhausted, so a chunk is never confused with the final value:
 
 ```python
 --8<-- "docs/scripts/streaming.py:astream_basic"
@@ -35,6 +35,23 @@ A few details worth knowing:
 - **Early exit.** Breaking out of the loop does not cancel the run; it finishes in the background. Await the stream afterwards to collect the final result.
 - **Timeouts.** The session `timeout` applies to the whole streamed run as a wall-clock limit.
 - **Tool calling.** Token streaming works with tool calling on every provider whose model supports both, including OpenAI, Anthropic, and Gemini. The tool-request turn itself yields no chunks (a tool call is not streamable text); the turns around it stream normally. If a model cannot stream tool calls, that call falls back to a buffered model call (with a logged warning) and the final result is unaffected.
+
+### Streaming audio and images
+
+A model asked for audio or image output streams it as `rt.llm.MediaChunk`s, between the text chunks. A text-only stream never yields one, so code that only streams text needs no change. Each chunk has:
+
+| Field | Holds |
+|---|---|
+| `modality` | `"audio"` or `"image"` |
+| `data` | The bytes this chunk adds. Audio arrives as many chunks to play in order; an image arrives whole, in one chunk. |
+| `mime_type` | The MIME type. OpenAI streams audio as `"audio/pcm"`: headerless 16-bit mono PCM at 24 kHz. |
+| `transcript` | For audio, the part of the spoken text this chunk adds. |
+
+```python
+--8<-- "docs/scripts/streaming.py:astream_media"
+```
+
+OpenAI streams audio in the `pcm16` format only, and rejects a streamed request that asks for another. The final result holds the same media as a buffered call: the transcript as its text and the whole clip as one audio [`Attachment`](../../documentation/agent_design/llms/modalities.md#the-attachment-object). When the conversation continues, the reply is sent back to the model as its text only, since chat APIs reject audio and images in an assistant turn.
 
 ### Streaming inside a `@function_node`
 
