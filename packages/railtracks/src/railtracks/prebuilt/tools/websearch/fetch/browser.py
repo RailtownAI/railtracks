@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from types import TracebackType
 from typing import TYPE_CHECKING, Literal
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import litellm
 import trafilatura
@@ -12,7 +12,13 @@ from litellm.litellm_core_utils.url_utils import validate_url
 from ..models import FetchResult
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, CDPSession, Playwright, Route
+    from playwright.async_api import (
+        Browser,
+        CDPSession,
+        Playwright,
+        Route,
+        WebSocketRoute,
+    )
 
 _DEFAULT_MAX_CHARS = 20_000
 _DEFAULT_TIMEOUT = 30.0
@@ -201,6 +207,7 @@ class BrowserFetch:
                 await route.continue_()
 
             await context.route("**/*", validate_request)
+            await _route_validated_websockets(context)
             page = await context.new_page()
             # Playwright routes skip redirect destinations, so pause responses first.
             cdp_session: CDPSession = await context.new_cdp_session(page)
@@ -264,8 +271,6 @@ class BrowserFetch:
 
     async def _get_browser(self) -> Browser:
         async with self._start_lock:
-            if self._closed:
-                raise RuntimeError("BrowserFetch is closed")
             if self._browser is not None and self._browser.is_connected():
                 return self._browser
 
@@ -284,6 +289,29 @@ class BrowserFetch:
                 self._playwright = None
                 raise
             return self._browser
+
+
+async def _route_validated_websockets(context) -> None:
+    if not litellm.user_url_validation:
+        return
+
+    async def validate_websocket(route: WebSocketRoute) -> None:
+        parts = urlsplit(route.url)
+        if parts.scheme not in {"ws", "wss"} or not parts.netloc:
+            await route.close(code=1008, reason="unsupported websocket URL")
+            return
+        policy_scheme = "https" if parts.scheme == "wss" else "http"
+        policy_url = urlunsplit(
+            (policy_scheme, parts.netloc, parts.path, parts.query, "")
+        )
+        try:
+            await asyncio.to_thread(validate_url, policy_url)
+        except Exception:
+            await route.close(code=1008, reason="websocket URL refused")
+            return
+        route.connect_to_server()
+
+    await context.route_web_socket("**/*", validate_websocket)
 
 
 async def _continue_validated_response(

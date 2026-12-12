@@ -48,11 +48,16 @@ class _FakeContext:
         self.page = page
         self.closed = False
         self.route_handler = None
+        self.websocket_handler = None
         self.cdp_session = _FakeCDPSession()
 
     async def route(self, pattern: str, handler) -> None:
         assert pattern == "**/*"
         self.route_handler = handler
+
+    async def route_web_socket(self, pattern: str, handler) -> None:
+        assert pattern == "**/*"
+        self.websocket_handler = handler
 
     async def new_page(self) -> _FakePage:
         return self.page
@@ -418,6 +423,72 @@ async def test_close_waits_for_in_flight_fetch(fake_playwright):
     await close_task
 
     assert monkeypatch_browser.close_count == 1
+    assert manager.playwright.stop_count == 1
+
+
+async def test_close_allows_an_accepted_fetch_to_finish_url_validation(
+    monkeypatch, fake_playwright
+):
+    validation_started = asyncio.Event()
+    finish_validation = asyncio.Event()
+    manager, browser = fake_playwright
+    backend = BrowserFetch()
+
+    async def hold_validation(url: str):
+        validation_started.set()
+        await finish_validation.wait()
+        return None
+
+    monkeypatch.setattr(backend, "_validate_initial_url", hold_validation)
+    fetch_task = asyncio.create_task(backend.fetch("https://example.com"))
+    await asyncio.wait_for(validation_started.wait(), timeout=2)
+    close_task = asyncio.create_task(backend.close())
+    await asyncio.sleep(0)
+    finish_validation.set()
+
+    result = await fetch_task
+    await close_task
+
+    assert result.is_error is False
+    assert browser.close_count == 1
+    assert manager.playwright.stop_count == 1
+
+
+async def test_websocket_private_address_is_refused(monkeypatch, fake_playwright):
+    manager, browser = fake_playwright
+    checked_urls: list[str] = []
+
+    def validate(url: str) -> None:
+        checked_urls.append(url)
+        if "127.0.0.1" in url:
+            raise ValueError("blocked address")
+
+    monkeypatch.setattr(browser_module, "validate_url", validate)
+    backend = BrowserFetch()
+    result = await backend.fetch("https://example.com")
+    context = browser.contexts[0]
+
+    class _FakeWebSocketRoute:
+        url = "wss://127.0.0.1/private"
+
+        def __init__(self):
+            self.closed = None
+            self.connected = False
+
+        async def close(self, *, code: int, reason: str) -> None:
+            self.closed = (code, reason)
+
+        def connect_to_server(self) -> None:
+            self.connected = True
+
+    websocket = _FakeWebSocketRoute()
+    await context.websocket_handler(websocket)
+    await backend.close()
+
+    assert result.is_error is False
+    assert "https://127.0.0.1/private" in checked_urls
+    assert websocket.closed == (1008, "websocket URL refused")
+    assert websocket.connected is False
     assert manager.playwright.stop_count == 1
 
 
