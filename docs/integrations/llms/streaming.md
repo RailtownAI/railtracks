@@ -38,7 +38,7 @@ A few details worth knowing:
 
 ### Streaming audio and images
 
-A model asked for audio or image output streams it as `rt.llm.MediaChunk`s, between the text chunks. A text-only stream never yields one, so code that only streams text needs no change. Each chunk has:
+A model asked for audio or image output streams it as `rt.llm.MediaChunk`s, between the text chunks. A model that returns only text never yields one, so existing code needs no change unless it switches to a media model and treats every chunk as a string. Each chunk has:
 
 | Field | Holds |
 |---|---|
