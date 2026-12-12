@@ -243,42 +243,21 @@ async def invoke_tools(
 ):
     executions = await asyncio.gather(
         *(
-            invoke_tool_with_arguments(tool_call, tool_nodes)
+            invoke_tool_and_observe(tool_call, tool_nodes, model_middleware)
             for tool_call in tool_calls
         ),
         return_exceptions=True,
     )
-    prepared = [
-        execution[0] if isinstance(execution, tuple) else {} for execution in executions
-    ]
-    tool_results = [
-        execution[1] if isinstance(execution, tuple) else execution
-        for execution in executions
-    ]
     stringified_results = [
-        (
-            str(x)
-            if not isinstance(x, Exception)
-            else f"There was an error during tool execution: {repr(x)}"
-        )
-        for x in tool_results
+        execution[1]
+        if isinstance(execution, tuple)
+        else f"There was an error during tool execution: {repr(execution)}"
+        for execution in executions
     ]
 
     tool_messages: list[ToolMessage] = []
 
-    observers = [
-        middleware
-        for middleware in model_middleware or []
-        if isinstance(middleware, ToolResultObserver)
-    ]
-
-    for index, (tool_call, result) in enumerate(zip(tool_calls, stringified_results)):
-        tool_call = tool_calls[index]
-        for observer in observers:
-            try:
-                await observer.after_tool_call(tool_call, prepared[index], result)
-            except Exception as error:  # noqa: BLE001 - labels must not fail tool execution
-                logger.warning("Tool result observer failed: %r", error)
+    for tool_call, result in zip(tool_calls, stringified_results):
         tool_messages.append(
             ToolMessage(
                 result,
@@ -288,6 +267,41 @@ async def invoke_tools(
         )
 
     return tool_messages
+
+
+async def invoke_tool_and_observe(
+    tool_call: ToolCall,
+    tool_nodes: list[type[Node]],
+    model_middleware: list[ModelMiddleware] | None,
+) -> tuple[dict[str, object], str]:
+    """Notify result observers as each parallel tool finishes.
+
+    ``asyncio.gather`` preserves input order in its results, so messages remain
+    in the model's call order even when observers run in completion order.
+    """
+    observers = [
+        middleware
+        for middleware in model_middleware or []
+        if isinstance(middleware, ToolResultObserver)
+    ]
+    try:
+        prepared, result = await invoke_tool_with_arguments(tool_call, tool_nodes)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:  # noqa: BLE001 - keep tool failures in their result message
+        prepared, result = {}, error
+
+    result_text = (
+        str(result)
+        if not isinstance(result, Exception)
+        else f"There was an error during tool execution: {repr(result)}"
+    )
+    for observer in observers:
+        try:
+            await observer.after_tool_call(tool_call, prepared, result_text)
+        except Exception as error:  # noqa: BLE001 - labels must not fail tool execution
+            logger.warning("Tool result observer failed: %r", error)
+    return prepared, result_text
 
 
 async def invoke_tool(tool_call: ToolCall, tool_nodes: list[type[Node]]):
