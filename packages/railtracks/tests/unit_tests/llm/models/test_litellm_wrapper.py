@@ -2444,6 +2444,37 @@ class TestMediaOutput:
         assert tool_turn["provider_specific_fields"] == {"kept": True}
         assert [part["type"] for part in user["content"]] == ["text", "image_url"]
 
+    @pytest.mark.parametrize("audio_format", ["pcm_16000", "audio/wav", "", None, 3])
+    def test_unknown_audio_format_falls_back_to_sniffing(
+        self, mock_litellm_wrapper, audio_format
+    ):
+        wrapper = mock_litellm_wrapper()
+        wrapper._extra_completion_kwargs = {"audio": {"format": audio_format}}
+
+        response = wrapper._chat_handle_base(_audio_reply(_b64(_PCM_A)), MessageInfo())
+
+        assert wrapper._output_audio_mime() is None
+        assert [a.mime_type for a in response.attachments] == ["audio/pcm"]
+
+    @pytest.mark.parametrize("data", ["abc", "a"])
+    def test_malformed_audio_is_skipped_and_the_text_kept(
+        self, mock_litellm_wrapper, data, caplog
+    ):
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        chunks = [
+            _media_chunk(audio={"data": data, "transcript": "hi"}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        with caplog.at_level(logging.WARNING):
+            buffered = wrapper._chat_handle_base(_audio_reply(data), MessageInfo())
+            items, streamed = _stream_items(wrapper, chunks)
+
+        assert buffered.message.content == ["hi"]
+        assert items == [MediaChunk("audio", b"", "audio/pcm", "hi")]
+        assert streamed.message.content == ["hi"]
+        assert "Skipping audio the model returned" in caplog.text
+
     def test_audio_delta_without_data_or_transcript_yields_nothing(
         self, mock_litellm_wrapper
     ):

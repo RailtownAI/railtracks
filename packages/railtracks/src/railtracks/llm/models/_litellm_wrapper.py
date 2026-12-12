@@ -435,8 +435,17 @@ def _sniff_audio_mime(data: bytes) -> str:
 
 
 def _decode_audio(encoded: Any) -> bytes:
-    """Decode the base64 audio litellm hands over; missing data decodes to no bytes."""
-    return base64.b64decode(encoded) if encoded else b""
+    """Decode the base64 audio litellm hands over; missing or malformed data gives no bytes.
+
+    Malformed audio is skipped with a warning rather than failing a turn whose text is fine.
+    """
+    if not encoded:
+        return b""
+    try:
+        return base64.b64decode(encoded)
+    except (TypeError, ValueError) as e:
+        logger.warning("Skipping audio the model returned: %r", e)
+        return b""
 
 
 def _audio_attachment(data: bytes, mime_type: str | None) -> Attachment:
@@ -784,13 +793,15 @@ class LiteLLMWrapper(ModelBase, ABC):
             return completion, completion_time
 
     def _output_audio_mime(self) -> str | None:
-        """The MIME type of the audio this model was asked to return, from its `audio` option."""
+        """The MIME type of the audio this model was asked to return, from its `audio` option.
+
+        None for a format railtracks does not know, so the audio's type is sniffed instead.
+        """
         audio = self._extra_completion_kwargs.get("audio")
         audio_format = audio.get("format") if isinstance(audio, Mapping) else None
-        if not isinstance(audio_format, str) or not audio_format.strip():
+        if not isinstance(audio_format, str):
             return None
-        name = audio_format.strip().lower()
-        return _OUTPUT_AUDIO_MIME_TYPES.get(name, f"audio/{name}")
+        return _OUTPUT_AUDIO_MIME_TYPES.get(audio_format.strip().lower())
 
     def _output_media(self, message: Any) -> Tuple[List[Attachment], str]:
         """Read the audio and images on a litellm message, with the audio's transcript."""
