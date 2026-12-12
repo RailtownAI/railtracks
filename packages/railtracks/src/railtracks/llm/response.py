@@ -3,7 +3,7 @@ from typing import Literal, TypeAlias, TypeVar, Union
 
 from pydantic import BaseModel
 
-from .message import Attachment, Content, Message, Role
+from .message import Attachment, Content, Message, Modality, Role, _modality_for_mime
 
 # litellm `finish_reason` values (normalized to OpenAI's) meaning the model stopped before
 # finishing its reply, mapped to the cause named in logs and errors.
@@ -78,22 +78,23 @@ _T = TypeVar("_T", bound=Content)
 class MediaChunk:
     """A piece of media a model streams, yielded between the text chunks.
 
-    Audio arrives as many chunks, to be played or saved in order. An image arrives whole,
-    in one chunk. The final `Response` holds the same media, assembled into attachments.
+    Audio arrives as many chunks, to be played or saved in order, and its transcript streams
+    as ordinary `str` chunks. An image arrives whole, in one chunk. The final `Response`
+    holds the same media, assembled into attachments.
 
     Attributes:
-        modality: `"audio"` or `"image"`.
-        data: The bytes this chunk adds. Empty for an audio chunk that carries only
-            transcript text.
-        mime_type: The MIME type, or None when unknown. Streamed OpenAI audio is
-            `"audio/pcm"`: headerless 16-bit little-endian mono PCM at 24 kHz.
-        transcript: For audio, the part of the spoken text this chunk adds.
+        data: The bytes this chunk adds.
+        mime_type: The MIME type. Streamed OpenAI audio is `"audio/pcm"`: headerless
+            16-bit little-endian mono PCM at 24 kHz.
     """
 
-    modality: Literal["audio", "image"]
     data: bytes = field(repr=False)
-    mime_type: str | None = None
-    transcript: str = ""
+    mime_type: str
+
+    @property
+    def modality(self) -> Modality:
+        """What the chunk holds, from its MIME type, as for an `Attachment`."""
+        return _modality_for_mime(self.mime_type)
 
 
 class Response:

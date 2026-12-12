@@ -497,37 +497,33 @@ class _StreamedMedia:
         self._images: List[Attachment] = []
         self.transcript = ""
 
-    def feed(self, delta: Any) -> List[MediaChunk]:
-        """Record the media in one stream delta and return it as chunks to yield."""
-        chunks: List[MediaChunk] = []
+    def feed(self, delta: Any) -> List[str | MediaChunk]:
+        """Record the media in one stream delta and return what to yield.
+
+        An audio transcript is the reply's text, so it is yielded as `str` chunks.
+        """
+        items: List[str | MediaChunk] = []
         if not self._keep:
-            return chunks
+            return items
         audio = _field(delta, "audio")
         if audio is not None:
+            transcript = _field(audio, "transcript") or ""
+            self.transcript += transcript
+            if transcript:
+                items.append(transcript)
             data = _decode_audio(_field(audio, "data"))
-            if data and self._audio_mime is None:
-                # Sniffed from the first bytes, where a header would be.
-                self._audio_mime = _sniff_audio_mime(data)
-            piece = MediaChunk(
-                modality="audio",
-                data=data,
-                mime_type=self._audio_mime,
-                transcript=_field(audio, "transcript") or "",
-            )
-            self._audio += piece.data
-            self.transcript += piece.transcript
-            if piece.data or piece.transcript:
-                chunks.append(piece)
+            if data:
+                if self._audio_mime is None:
+                    # Sniffed from the first bytes, where a header would be.
+                    self._audio_mime = _sniff_audio_mime(data)
+                self._audio += data
+                items.append(MediaChunk(data=data, mime_type=self._audio_mime))
         for image in _image_attachments(_field(delta, "images")):
             self._images.append(image)
             # A URL image has no bytes to stream; the final `Response` still holds it.
-            if image.data is not None:
-                chunks.append(
-                    MediaChunk(
-                        modality="image", data=image.data, mime_type=image.mime_type
-                    )
-                )
-        return chunks
+            if image.data is not None and image.mime_type is not None:
+                items.append(MediaChunk(data=image.data, mime_type=image.mime_type))
+        return items
 
     @property
     def attachments(self) -> List[Attachment]:

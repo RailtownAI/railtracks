@@ -61,9 +61,8 @@ async def main_media():
     async for chunk in stream:
         if isinstance(chunk, rt.llm.MediaChunk):
             audio += chunk.data  # 24 kHz 16-bit mono PCM, ready for a player
-            print(chunk.transcript, end="", flush=True)
         else:
-            print(chunk, end="", flush=True)
+            print(chunk, end="", flush=True)  # the transcript, as the audio plays
 
     final = stream.result
     clip = final.attachments[0]  # the whole clip as one audio Attachment

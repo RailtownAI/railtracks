@@ -42,10 +42,11 @@ A model asked for audio or image output streams it as `rt.llm.MediaChunk`s, betw
 
 | Field | Holds |
 |---|---|
-| `modality` | `"audio"` or `"image"` |
-| `data` | The bytes this chunk adds. Audio arrives as many chunks to play in order, and a chunk that only adds transcript text has empty `data`. An image arrives whole, in one chunk. |
+| `data` | The bytes this chunk adds. Audio arrives as many chunks to play in order; an image arrives whole, in one chunk. |
 | `mime_type` | The MIME type, from the requested audio format or the bytes themselves. OpenAI streams audio as `"audio/pcm"`: headerless 16-bit mono PCM at 24 kHz. |
-| `transcript` | For audio, the part of the spoken text this chunk adds. |
+| `modality` | What the chunk holds, from its MIME type, as for an `Attachment`: `"audio"`, `"image"`, `"video"`, `"document"` or `"file"`. |
+
+An audio reply's transcript is its text, so it streams as ordinary `str` chunks alongside the audio.
 
 ```python
 --8<-- "docs/scripts/streaming.py:astream_media"

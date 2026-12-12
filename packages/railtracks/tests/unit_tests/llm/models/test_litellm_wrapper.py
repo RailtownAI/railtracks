@@ -2253,10 +2253,12 @@ class TestMediaOutput:
         items, final = _stream_items(wrapper, chunks)
 
         assert items == [
-            MediaChunk("audio", b"", "audio/pcm", "Hel"),
-            MediaChunk("audio", _PCM_A, "audio/pcm", "lo"),
-            MediaChunk("audio", _PCM_B, "audio/pcm"),
+            "Hel",
+            "lo",
+            MediaChunk(_PCM_A, "audio/pcm"),
+            MediaChunk(_PCM_B, "audio/pcm"),
         ]
+        assert [item.modality for item in items[2:]] == ["audio", "audio"]
         assert final.message.content == [
             "Hello",
             Attachment.from_bytes(_PCM_A + _PCM_B, mime_type="audio/pcm"),
@@ -2274,7 +2276,7 @@ class TestMediaOutput:
 
         items, final = _stream_items(wrapper, chunks)
 
-        assert items == ["Here it is.", MediaChunk("image", _PNG, "image/png")]
+        assert items == ["Here it is.", MediaChunk(_PNG, "image/png")]
         assert final.message.content == ["Here it is.", Attachment(_PNG_URI)]
 
     def test_streamed_text_never_yields_media_chunks(self, mock_litellm_wrapper):
@@ -2471,7 +2473,7 @@ class TestMediaOutput:
             items, streamed = _stream_items(wrapper, chunks)
 
         assert buffered.message.content == ["hi"]
-        assert items == [MediaChunk("audio", b"", "audio/pcm", "hi")]
+        assert items == ["hi"]
         assert streamed.message.content == ["hi"]
         assert "Skipping audio the model returned" in caplog.text
 
@@ -2586,7 +2588,7 @@ class TestMediaOutput:
 
         items, final = _stream_items(wrapper, [last])
 
-        assert items == ["Done.", MediaChunk("image", _PNG, "image/png")]
+        assert items == ["Done.", MediaChunk(_PNG, "image/png")]
         assert final.message.content == ["Done.", Attachment(_PNG_URI)]
         assert final.finish_reason == "stop"
 
@@ -2603,7 +2605,7 @@ class TestMediaOutput:
 
         items, final = _stream_items(wrapper, chunks)
 
-        assert items == ["Drawn.", MediaChunk("image", _PNG, "image/png")]
+        assert items == ["Drawn.", MediaChunk(_PNG, "image/png")]
         assert final.message.content == [
             "Drawn.",
             Attachment(_PNG_URI),

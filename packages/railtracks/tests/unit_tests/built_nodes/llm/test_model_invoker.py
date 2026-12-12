@@ -282,7 +282,7 @@ async def test_drain_to_queue_forwards_chunks_in_order_and_returns_response():
 @pytest.mark.asyncio
 async def test_drain_to_queue_forwards_media_chunks_between_text():
     response = _make_response("ab")
-    audio = MediaChunk("audio", b"\x01\x00", "audio/pcm", "a")
+    audio = MediaChunk(b"\x01\x00", "audio/pcm")
 
     async def model_stream():
         yield "a"

@@ -163,7 +163,7 @@ async def main():
         print(chunk, end="", flush=True)  # str chunks
     final = stream.result  # the complete response; read final.text
 ```
-`await rt.astream(...)` without the loop returns just the final response. A model asked for audio or image output also yields `rt.llm.MediaChunk`s (`.data`, `.mime_type`, `.transcript`) between the `str` chunks; check `isinstance(chunk, str)` before printing.
+`await rt.astream(...)` without the loop returns just the final response. A model asked for audio or image output also yields `rt.llm.MediaChunk`s (`.data`, `.mime_type`, `.modality`) between the `str` chunks; an audio transcript streams as `str`; check `isinstance(chunk, str)` before printing.
 
 ### Agent Used as a Tool by Another Agent (Multi-Agent Orchestration)
 

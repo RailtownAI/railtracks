@@ -388,8 +388,8 @@ async def test_astream_yields_media_chunks_and_middleware_sees_the_media(mock_ll
     audio = Attachment.from_bytes(_PCM, mime_type="audio/pcm")
     chunks = [
         "Hi",
-        MediaChunk("audio", _PCM[:2], "audio/pcm", "Hi"),
-        MediaChunk("audio", _PCM[2:], "audio/pcm"),
+        MediaChunk(_PCM[:2], "audio/pcm"),
+        MediaChunk(_PCM[2:], "audio/pcm"),
     ]
 
     class AudioLLM(mock_llm):
