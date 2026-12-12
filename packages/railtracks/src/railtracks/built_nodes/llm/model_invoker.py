@@ -20,7 +20,7 @@ from railtracks.exceptions.errors import LLMError
 from railtracks.llm.history import MessageHistory
 from railtracks.llm.middleware import ModelMiddleware
 from railtracks.llm.model import ModelBase
-from railtracks.llm.response import Response, StreamItem
+from railtracks.llm.response import MediaChunk, Response, StreamItem
 from railtracks.llm.tools.tool import Tool
 from railtracks.middleware.chain import MiddlewareChain
 from railtracks.scope_manager import ScopeManager, null_scope_manager
@@ -69,15 +69,22 @@ async def _drain_to_queue(
     astream queue and returning the terminal `Response`.
 
     Mirrors the buffered call's fail-fast contract: if the stream ends without producing a
-    `Response`, an `LLMError` is raised rather than returning a partial result. `messages` is
+    `Response`, or yields an item of another type, an `LLMError` is raised rather than
+    returning a partial result. `messages` is
     attached to that error so the streaming failure carries the same context as a buffered one.
     """
     final: Response | None = None
     async for item in model_stream:
         if isinstance(item, Response):
             final = item
-        else:
+        elif isinstance(item, (str, MediaChunk)):
             queue.put_nowait(("chunk", item))
+        else:
+            raise LLMError(
+                reason=f"The stream yielded a {type(item).__name__}; expected str, "
+                "MediaChunk or a final Response.",
+                message_history=messages,
+            )
 
     if final is None:
         raise LLMError(

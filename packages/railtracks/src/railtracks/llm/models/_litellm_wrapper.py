@@ -404,17 +404,44 @@ def _field(source: Any, name: str) -> Any:
 
 
 def _image_attachments(images: Iterable[Any] | None) -> List[Attachment]:
-    """Turn litellm's `images` list (data URIs, in practice) into attachments."""
-    return [
-        Attachment(_field(_field(item, "image_url"), "url")) for item in images or ()
-    ]
+    """Turn litellm's `images` list into attachments.
+
+    Only data URIs and remote URLs are taken, so a model's reply can never make
+    railtracks read a local file; anything else is skipped with a warning.
+    """
+    attachments: List[Attachment] = []
+    for item in images or ():
+        image_url = _field(item, "image_url")
+        url = image_url if isinstance(image_url, str) else _field(image_url, "url")
+        try:
+            if not isinstance(url, str) or not url:
+                raise ValueError("The image has no URL.")
+            attachments.append(
+                Attachment(url) if url.startswith("data:") else Attachment.from_url(url)
+            )
+        except ValueError as e:
+            logger.warning("Skipping an image the model returned: %r", e)
+    return attachments
+
+
+def _sniff_audio_mime(data: bytes) -> str:
+    """The audio type named by `data`'s header, or headerless PCM when it names none.
+
+    Only an audio type is taken, since PCM samples can happen to match another format's
+    magic bytes (`00 00 01 00` is also the start of an `.ico` file).
+    """
+    detected = detect_mime(data)
+    return detected if detected and detected.startswith("audio/") else "audio/pcm"
+
+
+def _decode_audio(encoded: Any) -> bytes:
+    """Decode the base64 audio litellm hands over; missing data decodes to no bytes."""
+    return base64.b64decode(encoded) if encoded else b""
 
 
 def _audio_attachment(data: bytes, mime_type: str | None) -> Attachment:
-    """Wrap returned audio bytes; with no known format, sniff them, else take headerless PCM."""
-    return Attachment.from_bytes(
-        data, mime_type=mime_type or detect_mime(data) or "audio/pcm"
-    )
+    """Wrap returned audio bytes, sniffing their type when the request named none."""
+    return Attachment.from_bytes(data, mime_type=mime_type or _sniff_audio_mime(data))
 
 
 def _check_structured_finish(finish_reason: str | None) -> None:
@@ -449,9 +476,13 @@ def _echo_reasoning(base: Dict[str, Any], msg: Message) -> None:
 
 
 class _StreamedMedia:
-    """Collects the audio and images a stream returns, delta by delta."""
+    """Collects the audio and images a stream returns, delta by delta.
 
-    def __init__(self, audio_mime: str | None) -> None:
+    With `keep=False` it ignores every delta, for a reply that cannot hold media.
+    """
+
+    def __init__(self, audio_mime: str | None, *, keep: bool = True) -> None:
+        self._keep = keep
         self._audio_mime = audio_mime
         self._audio = bytearray()
         self._images: List[Attachment] = []
@@ -460,12 +491,17 @@ class _StreamedMedia:
     def feed(self, delta: Any) -> List[MediaChunk]:
         """Record the media in one stream delta and return it as chunks to yield."""
         chunks: List[MediaChunk] = []
+        if not self._keep:
+            return chunks
         audio = _field(delta, "audio")
         if audio is not None:
-            encoded = _field(audio, "data")
+            data = _decode_audio(_field(audio, "data"))
+            if data and self._audio_mime is None:
+                # Sniffed from the first bytes, where a header would be.
+                self._audio_mime = _sniff_audio_mime(data)
             piece = MediaChunk(
                 modality="audio",
-                data=base64.b64decode(encoded) if encoded else b"",
+                data=data,
                 mime_type=self._audio_mime,
                 transcript=_field(audio, "transcript") or "",
             )
@@ -751,9 +787,10 @@ class LiteLLMWrapper(ModelBase, ABC):
         """The MIME type of the audio this model was asked to return, from its `audio` option."""
         audio = self._extra_completion_kwargs.get("audio")
         audio_format = audio.get("format") if isinstance(audio, Mapping) else None
-        if not audio_format:
+        if not isinstance(audio_format, str) or not audio_format.strip():
             return None
-        return _OUTPUT_AUDIO_MIME_TYPES.get(audio_format, f"audio/{audio_format}")
+        name = audio_format.strip().lower()
+        return _OUTPUT_AUDIO_MIME_TYPES.get(name, f"audio/{name}")
 
     def _output_media(self, message: Any) -> Tuple[List[Attachment], str]:
         """Read the audio and images on a litellm message, with the audio's transcript."""
@@ -761,12 +798,9 @@ class LiteLLMWrapper(ModelBase, ABC):
         audio = _field(message, "audio")
         if audio is None:
             return media, ""
-        encoded = _field(audio, "data")
-        if encoded:
-            media.insert(
-                0,
-                _audio_attachment(base64.b64decode(encoded), self._output_audio_mime()),
-            )
+        data = _decode_audio(_field(audio, "data"))
+        if data:
+            media.insert(0, _audio_attachment(data, self._output_audio_mime()))
         return media, _field(audio, "transcript") or ""
 
     # ================ START Streaming Handlers ===============
@@ -859,7 +893,8 @@ class LiteLLMWrapper(ModelBase, ABC):
         Yields each text delta as a `str` and each piece of audio or image output as a
         `MediaChunk`, then one final `Response` holding the whole turn, media included.
         """
-        media = _StreamedMedia(self._output_audio_mime())
+        # Structured output is a pydantic model, which holds no media.
+        media = _StreamedMedia(self._output_audio_mime(), keep=output_schema is None)
         accumulated_content = ""
         # Accumulate the human-readable reasoning text here; the signed `thinking_blocks`
         # are reassembled from the raw chunks after the stream drains (see below).
@@ -896,11 +931,6 @@ class LiteLLMWrapper(ModelBase, ABC):
 
             choice = chunk.choices[0]
 
-            if self._is_stream_finished(choice):
-                stream_finished = True
-                finish_reason = choice.finish_reason
-                continue
-
             reasoning_delta = getattr(choice.delta, "reasoning_content", None)
             if reasoning_delta:
                 accumulated_reasoning += reasoning_delta
@@ -922,6 +952,11 @@ class LiteLLMWrapper(ModelBase, ABC):
                 yield content
 
             yield from media.feed(choice.delta)
+
+            # Some providers put the last delta on the chunk that ends the turn.
+            if self._is_stream_finished(choice):
+                stream_finished = True
+                finish_reason = choice.finish_reason
 
         # Finalize outside the loop so a stream that ends without a `finish_reason` chunk
         # still reports the calls it accumulated instead of silently dropping them.
@@ -1102,11 +1137,13 @@ class LiteLLMWrapper(ModelBase, ABC):
 
     # ================ START Per-call Streaming LLM calls ===============
     # These implement the ModelBase._astream_* extension points. Each one requests a streamed
-    # response and returns an async generator yielding `str` chunks followed by a single final
-    # `Response`. They ride litellm's synchronous `completion(stream=True)` API, bridged onto the
+    # response and returns an async generator yielding `str` and `MediaChunk` items followed by
+    # a single final `Response`. They ride litellm's synchronous `completion(stream=True)` API, bridged onto the
     # event loop by `_bridge_sync_stream` (a dedicated worker thread), so the loop never blocks.
 
-    async def _astream_chat(self, messages: MessageHistory):
+    async def _astream_chat(
+        self, messages: MessageHistory
+    ) -> AsyncGenerator[StreamItem, None]:
         def _open() -> Generator[StreamItem, None, Response]:
             raw, start_time = self._invoke(messages, stream=True)
             assert isinstance(raw, CustomStreamWrapper), (
@@ -1119,7 +1156,7 @@ class LiteLLMWrapper(ModelBase, ABC):
 
     async def _astream_chat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
-    ):
+    ) -> AsyncGenerator[StreamItem, None]:
         def _open() -> Generator[StreamItem, None, Response]:
             raw, start_time = self._invoke(messages, tools=tools, stream=True)
             assert isinstance(raw, CustomStreamWrapper), (
@@ -1132,7 +1169,7 @@ class LiteLLMWrapper(ModelBase, ABC):
 
     async def _astream_structured(
         self, messages: MessageHistory, schema: Type[BaseModel]
-    ):
+    ) -> AsyncGenerator[StreamItem, None]:
         def _open() -> Generator[StreamItem, None, Response]:
             raw, start_time = self._invoke(
                 messages, response_format=schema, stream=True

@@ -300,6 +300,18 @@ async def test_drain_to_queue_forwards_media_chunks_between_text():
 
 
 @pytest.mark.asyncio
+async def test_drain_to_queue_rejects_an_item_of_another_type():
+    async def model_stream():
+        yield "a"
+        yield {"not": "a chunk"}
+        yield _make_response("a")
+
+    queue: asyncio.Queue = asyncio.Queue()
+    with pytest.raises(LLMError, match="yielded a dict"):
+        await _drain_to_queue(model_stream(), queue)
+
+
+@pytest.mark.asyncio
 async def test_drain_to_queue_raises_llmerror_when_stream_never_yields_a_response():
     async def model_stream():
         yield "a"

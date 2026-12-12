@@ -127,9 +127,9 @@ class ModelBase(ABC):
         Chat with the model using tools, streaming the response.
 
         Yields `str` content chunks (and any `MediaChunk`s) as they arrive, followed by a
-        single final `Response`. The final `Response` contains the complete assistant text
-        and any requested tool calls (tool-call deltas are accumulated internally and are not
-        yielded as chunks).
+        single final `Response`. The final `Response` contains the complete assistant text,
+        any media and any requested tool calls (tool-call deltas are accumulated internally
+        and are not yielded as chunks).
 
         Args:
             messages: The conversation so far, as a `MessageHistory`.
