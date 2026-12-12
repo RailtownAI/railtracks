@@ -3,7 +3,15 @@ from typing import Literal, TypeAlias, TypeVar, Union
 
 from pydantic import BaseModel
 
-from .message import Attachment, Content, Message, Modality, Role, _modality_for_mime
+from .message import (
+    Attachment,
+    Content,
+    Message,
+    Modality,
+    Role,
+    _modality_for_mime,
+    _validate_mime_type,
+)
 
 # litellm `finish_reason` values (normalized to OpenAI's) meaning the model stopped before
 # finishing its reply, mapped to the cause named in logs and errors.
@@ -84,12 +92,19 @@ class MediaChunk:
 
     Attributes:
         data: The bytes this chunk adds.
-        mime_type: The MIME type. Streamed OpenAI audio is `"audio/pcm"`: headerless
+        mime_type: The MIME type, a bare `type/subtype`, stored lowercased. Streamed OpenAI audio is `"audio/pcm"`: headerless
             16-bit little-endian mono PCM at 24 kHz.
     """
 
     data: bytes = field(repr=False)
     mime_type: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mime_type, str):
+            raise TypeError(
+                f"mime_type must be a str, got {type(self.mime_type).__name__}."
+            )
+        object.__setattr__(self, "mime_type", _validate_mime_type(self.mime_type))
 
     @property
     def modality(self) -> Modality:

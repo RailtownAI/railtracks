@@ -497,10 +497,11 @@ class _StreamedMedia:
         self._images: List[Attachment] = []
         self.transcript = ""
 
-    def feed(self, delta: Any) -> List[str | MediaChunk]:
+    def feed(self, delta: Any, *, speak: bool = True) -> List[str | MediaChunk]:
         """Record the media in one stream delta and return what to yield.
 
-        An audio transcript is the reply's text, so it is yielded as `str` chunks.
+        An audio transcript is the reply's text, so it is yielded as `str` chunks, unless
+        `speak` is False because the model already wrote text, which the reply keeps instead.
         """
         items: List[str | MediaChunk] = []
         if not self._keep:
@@ -509,7 +510,7 @@ class _StreamedMedia:
         if audio is not None:
             transcript = _field(audio, "transcript") or ""
             self.transcript += transcript
-            if transcript:
+            if transcript and speak:
                 items.append(transcript)
             data = _decode_audio(_field(audio, "data"))
             if data:
@@ -958,7 +959,7 @@ class LiteLLMWrapper(ModelBase, ABC):
                 accumulated_content += content
                 yield content
 
-            yield from media.feed(choice.delta)
+            yield from media.feed(choice.delta, speak=not accumulated_content)
 
             # Some providers put the last delta on the chunk that ends the turn.
             if self._is_stream_finished(choice):

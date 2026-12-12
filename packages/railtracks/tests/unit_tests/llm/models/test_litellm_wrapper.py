@@ -2266,6 +2266,51 @@ class TestMediaOutput:
         assert final.text == "Hello"
         assert [a.modality for a in final.attachments] == ["audio"]
 
+    def test_a_transcript_after_written_text_is_not_streamed(
+        self, mock_litellm_wrapper
+    ):
+        """The reply keeps the written text, so the stream must not add the transcript."""
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        chunks = [
+            _media_chunk(
+                content="Hello", audio={"data": _b64(_PCM_A), "transcript": "Hello"}
+            ),
+            _media_chunk(audio={"transcript": "!"}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == ["Hello", MediaChunk(_PCM_A, "audio/pcm")]
+        assert final.text == "Hello"
+
+    @pytest.mark.parametrize(
+        ("mime_type", "modality"),
+        [
+            ("audio/pcm", "audio"),
+            (" Image/PNG ", "image"),
+            ("application/pdf", "document"),
+            ("video/mp4", "video"),
+            ("application/zip", "file"),
+        ],
+    )
+    def test_media_chunk_modality_comes_from_its_mime_type(self, mime_type, modality):
+        chunk = MediaChunk(b"\x00", mime_type)
+
+        assert chunk.modality == modality
+        assert chunk.mime_type == mime_type.strip().lower()
+
+    @pytest.mark.parametrize("mime_type", ["pcm16", "", "application/pdf; x=1"])
+    def test_media_chunk_rejects_a_mime_type_that_is_not_type_slash_subtype(
+        self, mime_type
+    ):
+        with pytest.raises(ValueError, match="bare 'type/subtype'"):
+            MediaChunk(b"\x00", mime_type)
+
+    def test_media_chunk_rejects_a_missing_mime_type(self):
+        with pytest.raises(TypeError, match="must be a str"):
+            MediaChunk(b"\x00", None)  # type: ignore[arg-type]
+
     def test_streamed_image_yields_one_chunk_and_keeps_text(self, mock_litellm_wrapper):
         wrapper = mock_litellm_wrapper()
         chunks = [
