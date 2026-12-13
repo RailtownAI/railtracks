@@ -61,6 +61,10 @@ class LLMResponse(Generic[_T]):
     def __repr__(self):
         return f"LLMResponse({self.content})"
 
+    def to_openai(self) -> list[dict[str, object]]:
+        """Export the whole conversation, including the final assistant turn."""
+        return self.message_history.to_openai()
+
     def encode(self) -> dict[str, Any]:
         return {
             "content": encode_content(self.content),

@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from copy import deepcopy
 from enum import Enum
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Generic,
@@ -45,6 +46,9 @@ from .encoding import (
     redact_url,
     validate_max_mb,
 )
+
+if TYPE_CHECKING:
+    from ._openai import OpenAIFormat
 
 Modality = Literal["image", "audio", "video", "document", "file"]
 """What an attachment holds. `document` is a PDF; `file` is any other non-media type."""
@@ -728,6 +732,7 @@ class Message(Generic[_T, _TRole]):
         self.validate_content(cast(_T, content))
         self._content: _T = cast(_T, content)
         self._role = cast(_TRole, role)
+        self._openai_format: OpenAIFormat | None = None
 
     @classmethod
     def validate_content(cls, content: _T):
@@ -791,7 +796,7 @@ class _PromptMessage(Message[list[_P], _TRole], Generic[_P, _TRole]):
         ]
 
 
-class UserMessage(_PromptMessage[UserPart, Role.user]):
+class UserMessage(_PromptMessage[UserPart, Literal[Role.user]]):
     """
     A message from the user: text and attachments, in order.
 
@@ -900,7 +905,7 @@ class UserMessage(_PromptMessage[UserPart, Role.user]):
         return {"role": self.role.value, "content": parts}
 
 
-class SystemMessage(_PromptMessage[str, Role.system]):
+class SystemMessage(_PromptMessage[str, Literal[Role.system]]):
     """
     The instructions for the model.
 
@@ -933,7 +938,7 @@ def _assistant_content(content: object) -> object:
     return content
 
 
-class AssistantMessage(Message[_T, Role.assistant], Generic[_T]):
+class AssistantMessage(Message[_T, Literal[Role.assistant]], Generic[_T]):
     """
     A simple class that represents a message from the assistant.
 
@@ -982,6 +987,7 @@ class AssistantMessage(Message[_T, Role.assistant], Generic[_T]):
         `getattr` so a plain `Message` source (which lacks these) is a no-op. Returns self
         for chaining.
         """
+        self._openai_format = other._openai_format
         self.raw_litellm_message = getattr(other, "raw_litellm_message", None)
         self.reasoning_content = getattr(other, "reasoning_content", None)
         self.thinking_blocks = getattr(other, "thinking_blocks", None)
@@ -1005,7 +1011,7 @@ class AssistantMessage(Message[_T, Role.assistant], Generic[_T]):
         return encoded
 
 
-class ToolMessage(Message[list[UserPart], Role.tool]):
+class ToolMessage(Message[list[UserPart], Literal[Role.tool]]):
     """
     A tool's answer to one tool call.
 

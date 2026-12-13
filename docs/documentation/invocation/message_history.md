@@ -29,3 +29,38 @@ When several nodes in the same flow need the conversation, store the latest hist
 This get → copy → append → put pattern assumes one turn at a time; concurrent turns must use separate context keys or synchronize access so one turn does not overwrite another turn's history.
 
 Context ends with the run. If separate `flow.invoke(...)` or `flow.ainvoke(...)` calls should share a conversation, keep the latest `message_history` in your application or durable storage and pass it into the next run explicitly.
+
+## Save and reload Chat Completions messages
+
+Use `MessageHistory.from_openai()` to load an OpenAI Chat Completions `messages` array. Use `history.to_openai()` to get a fresh list of JSON-compatible dictionaries. An agent result's `to_openai()` exports its entire `message_history`, including the final reply.
+
+```python
+import json
+import railtracks as rt
+
+messages = [
+    {"role": "user", "content": "What's the weather?"},
+    {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "weather", "arguments": "{}"},
+        }],
+    },
+    {"role": "tool", "tool_call_id": "call_1", "content": "Sunny"},
+    {"role": "assistant", "content": "It's sunny."},
+]
+history = rt.llm.MessageHistory.from_openai(messages)
+assert history[2].name == "weather"
+saved = json.dumps(history.to_openai())
+restored = rt.llm.MessageHistory.from_openai(json.loads(saved))
+restored.append(rt.llm.UserMessage("And tomorrow?"))
+```
+
+Pass `restored` to the next agent call. Importing a transcript never runs its tools. Function arguments must encode a JSON object. A tool result gets its name from the matching call ID in the preceding assistant turn, or from an explicit `name` when loading a partial history. Malformed messages raise `ValueError` with the message index.
+
+For a single model reply, `rt.llm.Response.from_openai(messages[1]).to_openai()` returns just the assistant dictionary. Token usage, latency, and the outer completion envelope are outside the message format. Structured Pydantic replies export as JSON text.
+
+Supported roles are `system`, `user`, `assistant`, and `tool`. Text parts keep their order. User messages also support image URLs, inline images, WAV or MP3 input audio, and inline file data. Chat Completions stores function calls separately from text, so an imported assistant message puts text before calls. Legacy `function_call`, custom tools, and references to uploaded file IDs are unsupported.

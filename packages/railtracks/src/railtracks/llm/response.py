@@ -1,8 +1,10 @@
-from typing import Literal, TypeVar
+from collections.abc import Mapping
+from typing import Literal, Self, TypeVar
 
 from pydantic import BaseModel
 
-from .message import Attachment, Content, Message, Role
+from ._openai import dump_message, parse_messages
+from .message import AssistantMessage, Attachment, Content, Message, Role
 
 # litellm `finish_reason` values (normalized to OpenAI's) meaning the model stopped before
 # finishing its reply, mapped to the cause named in logs and errors.
@@ -96,6 +98,20 @@ class Response:
             raise TypeError(f"message must be of type Message, got {type(message)}")
         self._message = message
         self._message_info = message_info
+
+    @classmethod
+    def from_openai(cls, message: Mapping[str, object]) -> Self:
+        """Build a response from one Chat Completions assistant message."""
+        (parsed,) = parse_messages([message])
+        if not isinstance(parsed, AssistantMessage):
+            raise ValueError("Response requires an assistant message")
+        return cls(parsed, MessageInfo())
+
+    def to_openai(self) -> dict[str, object]:
+        """Export just the assistant message, excluding usage and latency."""
+        if self._message is None or self._message.role != Role.assistant:
+            raise ValueError("Response requires an assistant message")
+        return dump_message(self._message)
 
     @property
     def message(self):
