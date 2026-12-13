@@ -29,7 +29,7 @@ from railtracks.utils.config import ExecutorConfig
 
 from .external import ExternalContext, MutableExternalContext
 from .scope_link import ScopeLink
-from .session_context import ScopeEntry, ScopeKind, SessionContext
+from .session_context import NodeInfo, ScopeEntry, ScopeKind, SessionContext
 
 
 class RunnerContextVars:
@@ -162,6 +162,18 @@ def get_session_identity() -> SessionIdentity:
         flow_id=context.flow_id,
         session_name=context.session_name,
     )
+
+
+def get_current_node() -> NodeInfo | None:
+    """Return the innermost node's identity in its middleware and body.
+
+    Returns None outside a node or when the nearest node scope has only an ID.
+    """
+    context = runner_context.get()
+    if context is None or context.session_context.scope is None:
+        return None
+    entry = context.session_context.scope.find(lambda e: e.kind is ScopeKind.NODE)
+    return entry.node_info if entry is not None else None
 
 
 def get_parent_id() -> str | None:
@@ -461,7 +473,12 @@ class ContextVarScopeManager:
     """ScopeManager backed by the `runner_context` ContextVar."""
 
     @contextmanager
-    def enter_node(self, node_id: str):
+    def enter_node(self, node_id: str | NodeInfo):
+        """Enter a node scope with its invocation identity or just its ID."""
+        node_info = None
+        if isinstance(node_id, NodeInfo):
+            node_info = node_id
+            node_id = node_info.id
         ctx = safe_get_runner_context()
         established_run_id = (
             ctx.session_context.run_id
@@ -469,7 +486,8 @@ class ContextVarScopeManager:
             else node_id
         )
         token = _push_scope(
-            ScopeEntry(ScopeKind.NODE, node_id), run_id=established_run_id
+            ScopeEntry(ScopeKind.NODE, node_id, node_info=node_info),
+            run_id=established_run_id,
         )
         try:
             yield

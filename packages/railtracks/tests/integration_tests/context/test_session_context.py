@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import FrozenInstanceError
 
 import pytest
 import railtracks as rt
@@ -208,3 +209,61 @@ async def test_middleware_fired_call_lands_under_the_middleware_not_the_node_bod
         CAPTURED["child_immediate_ancestor_id"]
         == CAPTURED["middleware_id_at_entry"].call_id
     )
+
+
+def test_current_node_is_shared_by_middleware_and_sync_body():
+    seen = []
+
+    @rt.wrap_node
+    async def capture(call, *args, **kwargs):
+        seen.append(rt.context.get_current_node())
+        result = await call(*args, **kwargs)
+        seen.append(rt.context.get_current_node())
+        return result
+
+    @rt.function_node(name="Lookup", middleware=[capture])
+    def lookup() -> str:
+        """Return the name of the flow running the lookup."""
+        seen.append(rt.context.get_current_node())
+        return rt.context.get_session_identity().flow_name
+
+    assert rt.Flow("Research", entry_point=lookup).invoke() == "Research"
+    before, body, after = seen
+    assert isinstance(body, rt.context.NodeInfo)
+    assert before is body is after
+    assert body.name == "Lookup"
+    assert body.node_type == "Tool"
+    assert body.metadata == {}
+    with pytest.raises(FrozenInstanceError):
+        body.name = "changed"
+    with pytest.raises(TypeError):
+        body.metadata["tag"] = "changed"
+    assert rt.context.get_current_node() is None
+
+
+@pytest.mark.asyncio
+async def test_parallel_calls_to_the_same_tool_have_distinct_current_nodes():
+    barrier = asyncio.Barrier(2)
+
+    @rt.function_node
+    async def child() -> str:
+        """Return this invocation's ID once both children have started."""
+        node = rt.context.get_current_node()
+        await asyncio.wait_for(barrier.wait(), timeout=5)
+        assert rt.context.get_current_node() is node
+        assert node.id == get_parent_id()
+        assert node.id != get_run_id()
+        return node.id
+
+    @rt.function_node
+    async def parent() -> list[str]:
+        """Run the two children together and return their IDs."""
+        node = rt.context.get_current_node()
+        assert node.id == get_run_id()
+        children = await asyncio.gather(rt.call(child), rt.call(child))
+        assert rt.context.get_current_node() is node
+        return children
+
+    first, second = await rt.Flow("Parallel", entry_point=parent).ainvoke()
+    assert first != second
+    assert rt.context.get_current_node() is None

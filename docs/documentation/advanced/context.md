@@ -26,6 +26,19 @@ Here’s how you can use context during a run:
 !!! warning
     The context only exists while the run is active. After that, it's gone.
 
+## Which node is running?
+
+Inside a node or its middleware, `rt.context.get_current_node()` returns a read-only `NodeInfo` snapshot. Its `id` identifies this invocation, `name` is the configured node name, and `node_type` matches the `node.creation` event (for example, `"Tool"` or `"Agent"`). The `metadata` mapping is currently empty.
+
+```python
+node = rt.context.get_current_node()
+if node is not None:
+    session = rt.context.get_session_identity()
+    print(session.flow_name, node.name, node.id)
+```
+
+Unlike shared context values, the current node is local to each execution branch. Parallel calls to the same tool have distinct IDs, and after a nested call the caller sees its own identity again. Outside a node, `get_current_node()` returns `None`. The session getter requires an active session.
+
 ## Real-World Examples
 
 For a complete example that carries conversation history between nodes through context, see [Message History](../invocation/message_history.md#share-history-between-nodes-in-one-run).
@@ -48,7 +61,7 @@ One of the most powerful features built on top of the context system is "context
 
 ## Observability
 
-Each `rt.context` call your code makes is recorded in the run's event stream. Every context event carries `keys`, the list of keys it touched, and `values`, a dict of those keys to their values:
+Each read or write of a shared context value is recorded in the run's event stream. Every context event carries `keys`, the list of keys it touched, and `values`, a dict of those keys to their values:
 
 | Event | `keys` and `values` |
 | --- | --- |

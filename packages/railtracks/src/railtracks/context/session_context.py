@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from railtracks.context.scope_link import ScopeLink
@@ -21,10 +23,25 @@ class ScopeKind(Enum):
 
 
 @dataclass(frozen=True)
+class NodeInfo:
+    """Read-only identity of one node invocation, as reported by node.creation."""
+
+    id: str
+    name: str
+    node_type: str
+
+    @property
+    def metadata(self) -> Mapping[str, object]:
+        """Node-specific tags. Empty until nodes support custom metadata."""
+        return MappingProxyType({})
+
+
+@dataclass(frozen=True)
 class ScopeEntry:
     kind: ScopeKind
     id: str
     type_id: str | None = None
+    node_info: NodeInfo | None = None
 
     def __post_init__(self):
         if self.kind == ScopeKind.MIDDLEWARE or self.kind == ScopeKind.LLM:

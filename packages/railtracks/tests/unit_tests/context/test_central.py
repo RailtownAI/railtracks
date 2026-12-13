@@ -1,3 +1,4 @@
+import asyncio
 from unittest import mock
 
 import pytest
@@ -187,6 +188,47 @@ def _register(session_id="s1"):
         executor_config=ExecutorConfig(),
         global_context_vars={},
     )
+
+
+def test_current_node_survives_scope_restore_but_not_an_id_only_child():
+    assert central.get_current_node() is None
+    _register()
+    manager = central.ContextVarScopeManager()
+    assert central.get_current_node() is None
+
+    node = central.NodeInfo("node-1", "Researcher", "Agent")
+    with (
+        manager.enter_node(node),
+        manager.enter_node_body(),
+        manager.enter_llm_call("model"),
+    ):
+        assert central.get_current_node() is node
+        scope = central.get_current_scope()
+        run_id = central.get_run_id()
+
+    assert central.get_current_node() is None
+    with central.restore_scope(scope, run_id):
+        assert central.get_current_node() is node
+        with manager.enter_node("node-2"), manager.enter_node_body():
+            assert central.get_parent_id() == "node-2"
+            assert central.get_current_node() is None
+        assert central.get_current_node() is node
+
+
+@pytest.mark.parametrize("error", [ValueError, asyncio.CancelledError])
+def test_current_node_restored_on_exception(error):
+    _register()
+    manager = central.ContextVarScopeManager()
+    parent = central.NodeInfo("node-1", "Researcher", "Agent")
+    child = central.NodeInfo("node-2", "Search", "Tool")
+
+    with manager.enter_node(parent):
+        with pytest.raises(error), manager.enter_node(child):
+            assert central.get_current_node() is child
+            raise error()
+        assert central.get_current_node() is parent
+        assert central.get_run_id() == parent.id
+    assert central.get_current_node() is None
 
 
 def test_enter_node_keeps_existing_run_id_for_nested_node():

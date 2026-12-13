@@ -6,7 +6,8 @@ import inspect
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
-from railtracks.context.central import get_publisher
+from railtracks.context.central import ContextVarScopeManager, get_publisher
+from railtracks.context.session_context import NodeInfo
 from railtracks.nodes.nodes import NodeState
 from railtracks.pubsub.messages import RequestFailure, RequestSuccess
 from railtracks.scope_manager import NullScopeManager, ScopeManager
@@ -37,6 +38,15 @@ class AsyncioExecutionStrategy(TaskExecutionStrategy):
         # there is no need for any shutdown approach for asyncio.
         pass
 
+    def _node_scope(self, task: Task):
+        node = task.node
+        # Custom scope managers only promise enter_node(str).
+        if type(self.scope_manager) is ContextVarScopeManager:
+            return self.scope_manager.enter_node(
+                NodeInfo(node.uuid, node.name(), node.type())
+            )
+        return self.scope_manager.enter_node(node.uuid)
+
     async def execute(self, task: Task):
         """
         Executes the task using asyncio.
@@ -50,7 +60,7 @@ class AsyncioExecutionStrategy(TaskExecutionStrategy):
 
         response = None
         try:
-            with self.scope_manager.enter_node(task.node.uuid):
+            with self._node_scope(task):
                 result = await task.invoke()
 
             response = RequestSuccess(
