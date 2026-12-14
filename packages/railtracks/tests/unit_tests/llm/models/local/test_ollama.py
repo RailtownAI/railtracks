@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import os
 from unittest.mock import MagicMock, patch
@@ -37,12 +38,15 @@ def mock_failed_response():
     return mock
 
 
-def _show_response(capabilities):
-    """A mocked `/api/show` response; `None` mimics servers that predate capabilities."""
+def _show_response(capabilities=None, template=None):
+    """A mocked `/api/show` response; leave `capabilities` out to mimic older servers."""
+    show = {}
+    if capabilities is not None:
+        show["capabilities"] = capabilities
+    if template is not None:
+        show["template"] = template
     mock = MagicMock()
-    mock.json.return_value = (
-        {} if capabilities is None else {"capabilities": capabilities}
-    )
+    mock.json.return_value = show
     return mock
 
 
@@ -176,16 +180,22 @@ def test_run_check_connection_error(mock_failed_response):
             OllamaLLM("test-model")
 
 
-def test_chat_with_tools_unsupported(mock_response):
+@pytest.mark.parametrize("call", ["sync", "async"])
+def test_chat_with_tools_unsupported(mock_response, call):
     """A model the server doesn't list as tool-capable can't be called with tools."""
     with patch("requests.get", return_value=mock_response):
         ollama = OllamaLLM("test-model")
     messages = MessageHistory([UserMessage(content="test message")])
 
     with patch("requests.post", return_value=_show_response(["completion"])):
-        with pytest.raises(ProviderError) as exc_info:
-            ollama.chat_with_tools(messages, [])
+        with patch.object(litellm, "completion") as mock_completion:
+            with pytest.raises(ProviderError) as exc_info:
+                if call == "sync":
+                    ollama.chat_with_tools(messages, [])
+                else:
+                    asyncio.run(ollama.achat_with_tools(messages, []))
     assert "does not support function calling" in str(exc_info.value)
+    mock_completion.assert_not_called()
 
 
 def test_model_name_extraction(mock_response):
@@ -263,10 +273,10 @@ def test_tools_survive_litellm_param_dropping(mock_response):
 
 
 def test_function_calling_support_checked_against_catalog_name(mock_response):
-    """Without server capabilities, the check falls back to litellm's `ollama/` catalog name."""
+    """Without capabilities or a template, the check falls back to litellm's `ollama/` name."""
     with patch("requests.get", return_value=mock_response):
         ollama = OllamaLLM("test-model")
-    with patch("requests.post", return_value=_show_response(None)):
+    with patch("requests.post", return_value=_show_response()):
         with patch(
             "railtracks.llm.models.local.ollama.supports_function_calling",
             return_value=True,
@@ -286,7 +296,7 @@ def test_custom_domain_trailing_slash_stripped(mock_response):
             "test-model", domain="custom", custom_domain="http://gpu-box:11434/"
         )
     assert ollama.domain == "http://gpu-box:11434"
-    mock_get.assert_called_once_with("http://gpu-box:11434/api/tags")
+    mock_get.assert_called_once_with("http://gpu-box:11434/api/tags", timeout=10)
     with patch(
         "requests.post", return_value=_show_response(["completion", "tools"])
     ) as mock_post:
@@ -315,8 +325,33 @@ def test_tool_support_read_from_configured_server_once(mock_response):
             for _ in range(2):
                 ollama.chat_with_tools(MessageHistory([UserMessage(content="hi")]), [])
     mock_post.assert_called_once_with(
-        "http://gpu-box:11434/api/show", json={"model": "test-model"}
+        "http://gpu-box:11434/api/show", json={"model": "test-model"}, timeout=10
     )
+
+
+@pytest.mark.parametrize(
+    "template,supported",
+    [
+        (
+            "{{ if .Tools }}<tools>{{ range .Tools }}{{ . }}{{ end }}</tools>{{ end }}",
+            True,
+        ),
+        ("{{ .System }} You can't use tools here. {{ .Prompt }}", False),
+    ],
+    ids=["uses-tools", "mentions-tools-only"],
+)
+def test_tool_support_read_from_template_on_older_servers(
+    mock_response, template, supported
+):
+    """Without capabilities, tool support comes from the template, never litellm's localhost probe."""
+    with patch("requests.get", return_value=mock_response):
+        ollama = OllamaLLM("test-model")
+    with patch("requests.post", return_value=_show_response(template=template)):
+        with patch(
+            "railtracks.llm.models.local.ollama.supports_function_calling"
+        ) as mock_supports:
+            assert ollama._model_supports_tools() is supported
+    mock_supports.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -385,10 +420,13 @@ def test_untagged_name_does_not_match_other_tags():
 @pytest.mark.parametrize(
     "ollama_host,expected",
     [
-        ("0.0.0.0:11434", "http://0.0.0.0:11434"),
-        ("0.0.0.0", "http://0.0.0.0:11434"),
+        ("0.0.0.0:11434", "http://127.0.0.1:11434"),
+        ("0.0.0.0", "http://127.0.0.1:11434"),
+        ("[::]:11434", "http://[::1]:11434"),
+        ("http://0.0.0.0:11434", "http://127.0.0.1:11434"),
         (":11435", "http://127.0.0.1:11435"),
         ("gpu-box:8080", "http://gpu-box:8080"),
+        ("10.0.0.5:11434", "http://10.0.0.5:11434"),
         ("[::1]:11434", "http://[::1]:11434"),
         ("proxy-box:8080/ollama/", "http://proxy-box:8080/ollama"),
         ("http://gpu-box:11434", "http://gpu-box:11434"),
@@ -398,9 +436,10 @@ def test_untagged_name_does_not_match_other_tags():
 def test_auto_domain_reads_ollama_host_like_ollama(
     mock_response, ollama_host, expected
 ):
-    """`OLLAMA_HOST` may omit the scheme and port, as Ollama's own CLI allows."""
+    """`OLLAMA_HOST` may omit the scheme and port, as Ollama's own CLI allows, and a
+    bind-all address connects through loopback."""
     with patch.dict(os.environ, {"OLLAMA_HOST": ollama_host}):
         with patch("requests.get", return_value=mock_response) as mock_get:
             ollama = OllamaLLM("test-model", domain="auto")
     assert ollama.domain == expected
-    mock_get.assert_called_once_with(f"{expected}/api/tags")
+    mock_get.assert_called_once_with(f"{expected}/api/tags", timeout=10)

@@ -1,7 +1,8 @@
+import ipaddress
 import logging
 import os
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from litellm.utils import supports_function_calling
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_DOMAIN = "http://localhost:11434"
 DEFAULT_PORT = 11434
+REQUEST_TIMEOUT_SECONDS = 10
 CHAT_PREFIX = "ollama_chat/"
 
 
@@ -28,17 +30,33 @@ def _with_default_tag(model_name: str) -> str:
     return f"{model_name}:latest"
 
 
+def _connectable_hostname(hostname: str) -> str:
+    """Swap a bind-all address (`0.0.0.0`, `::`) for loopback, as Ollama's own client does,
+    since Windows can't connect to one."""
+    try:
+        ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        return hostname
+    if not ip.is_unspecified:
+        return hostname
+    return "127.0.0.1" if ip.version == 4 else "::1"
+
+
 def _ollama_host_url(host: str) -> str:
     """Read an `OLLAMA_HOST` value the way Ollama does: `0.0.0.0:11434`, `0.0.0.0` and
     `:11434` are all valid, with the scheme defaulting to `http` and the port to 11434."""
     host = host.strip()
-    if "://" in host:
-        return host.rstrip("/")
-    parsed = urlsplit(f"http://{host}")
-    hostname = parsed.hostname or "127.0.0.1"
+    default_port = None
+    if "://" not in host:
+        host = f"http://{host}"
+        default_port = DEFAULT_PORT
+    parsed = urlsplit(host)
+    hostname = _connectable_hostname(parsed.hostname or "127.0.0.1")
     if ":" in hostname:
         hostname = f"[{hostname}]"
-    return f"http://{hostname}:{parsed.port or DEFAULT_PORT}{parsed.path.rstrip('/')}"
+    port = parsed.port or default_port
+    netloc = hostname if port is None else f"{hostname}:{port}"
+    return urlunsplit((parsed.scheme, netloc, parsed.path.rstrip("/"), "", ""))
 
 
 class OllamaError(ModelError):
@@ -155,7 +173,7 @@ class OllamaLLM(LiteLLMWrapper):
     def _run_check(self, endpoint: str):
         url = f"{self.domain}/{endpoint.lstrip('/')}"
         try:
-            response = requests.get(url)
+            response = requests.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
             response.raise_for_status()
 
             models = response.json()
@@ -181,25 +199,30 @@ class OllamaLLM(LiteLLMWrapper):
         """Ask the configured server whether the model supports tools, once per instance."""
         if self._supports_tools is None:
             response = requests.post(
-                f"{self.domain}/api/show", json={"model": self._bare_model_name}
+                f"{self.domain}/api/show",
+                json={"model": self._bare_model_name},
+                timeout=REQUEST_TIMEOUT_SECONDS,
             )
             response.raise_for_status()
-            capabilities = response.json().get("capabilities")
-            if capabilities is None:
-                # Older Ollama servers don't report capabilities.
+            show = response.json()
+            if "capabilities" in show:
+                self._supports_tools = "tools" in show["capabilities"]
+            elif "template" in show:
+                # Older servers don't report capabilities; Ollama derives tool support
+                # from the template using `.Tools`.
+                self._supports_tools = ".Tools" in show["template"]
+            else:
                 # litellm's catalog is keyed on `ollama/`, not `ollama_chat/`.
                 self._supports_tools = supports_function_calling(
                     model=self._capability_model_name
                 )
-            else:
-                self._supports_tools = "tools" in capabilities
         return self._supports_tools
 
-    def chat_with_tools(self, messages, tools):
+    def _chat_with_tools(self, messages, tools):
         if not self._model_supports_tools():
             raise FunctionCallingNotSupportedError(self._model_name)
 
-        return super().chat_with_tools(messages, tools)
+        return super()._chat_with_tools(messages, tools)
 
     @classmethod
     def model_gateway(cls):
