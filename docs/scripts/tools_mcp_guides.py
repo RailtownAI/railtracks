@@ -282,3 +282,36 @@ web_search_flow_result = web_search_flow.invoke(user_prompt)
 print(web_search_flow_result)
 
 # --8<-- [end: websearch_agent]
+
+# --8<-- [start: floo_mcp]
+import os
+from railtracks.rt_mcp import MCPHttpParams
+from railtracks import connect_mcp
+
+server = connect_mcp(
+    MCPHttpParams(
+        url="https://api.getfloo.com/mcp",
+        headers={
+            "Authorization": f"Bearer {os.environ['FLOO_KEY']}",
+        },
+    )
+)
+tools = server.tools
+# --8<-- [end: floo_mcp]
+
+# --8<-- [start: floo_call]
+import railtracks as rt
+
+FlooAgent = rt.agent_node(
+    # tool_nodes={*tools},    # Uncomment this line to use the tools
+    system_message="""You are an agent that can build and run production web apps on Floo.""",
+    llm=rt.llm.OpenAILLM("gpt-6-luna"),
+)
+
+user_prompt = """List my Floo apps and tell me which ones are running."""
+
+flow = rt.Flow("floo-flow", entry_point=FlooAgent)
+result = flow.invoke(user_prompt)
+print(result.text)
+
+# --8<-- [end: floo_call]
