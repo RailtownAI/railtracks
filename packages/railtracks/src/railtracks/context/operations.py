@@ -107,6 +107,8 @@ def mutate(
         fn (Callable[[Any], _T]): A synchronous function receiving the current value
             (or ``default`` if the key does not exist) and returning the new value.
             Prefer returning a new value over mutating a shared container in place.
+            ``fn`` runs while the context lock is held, so keep it short and do not
+            block or wait on other threads.
         default (Any): Fallback value passed to ``fn`` when ``key`` is absent. If
             omitted and ``key`` is absent, ``KeyError`` is raised.
 

@@ -89,7 +89,7 @@ export RAILTRACKS_CONTEXT_EVENTS=1
 
 All `rt.context` operations (`get`, `put`, `update`, `delete`, `keys`, and `mutate`) and `FlowConnection.context` methods are thread-safe across parallel sync tools and concurrent external readers.
 
-For read-modify-write updates such as incrementing a counter or appending to a collection, use `rt.context.mutate(key, fn, default=...)` instead of `put(key, get(key) + 1)`. Keep the callback synchronous and return a new value (for example, `lambda xs: [*xs, item]`) rather than mutating a retrieved container in place, since the context lock does not synchronize mutations made outside `rt.context`.
+For read-modify-write updates such as incrementing a counter or appending to a collection, use `rt.context.mutate(key, fn, default=...)` instead of `put(key, get(key) + 1)`. The callback runs while the context lock is held, so keep it short, synchronous, and free of blocking calls, and return a new value (for example, `lambda xs: [*xs, item]`) rather than mutating a retrieved container in place, since the context lock does not synchronize mutations made outside `rt.context`.
 
 For multi-key consistency, group related writes in a single `rt.context.update({...})` call and read a consistent point-in-time snapshot from a `FlowConnection` with `dict(conn.context.items())`. `rt.context.keys()` returns a snapshot view that is safe to iterate while other threads add or delete keys.
 

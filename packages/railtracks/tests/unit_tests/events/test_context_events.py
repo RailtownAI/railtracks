@@ -510,6 +510,7 @@ async def test_parallel_sync_tools_mutate_without_lost_updates():
 
 async def test_prompt_injection_sees_consistent_multi_key_snapshot():
     stop = threading.Event()
+    started = threading.Event()
     writer_errors: list[BaseException] = []
 
     async def fake_call(message_history, schema, tools):
@@ -528,12 +529,14 @@ async def test_prompt_injection_sees_consistent_multi_key_snapshot():
                 while not stop.is_set():
                     i += 1
                     conn_ctx.update({"a": i, "b": i})
+                    started.set()
             except BaseException as exc:  # pragma: no cover
                 writer_errors.append(exc)
 
         thread = threading.Thread(target=writer)
         thread.start()
         try:
+            assert started.wait(timeout=5)
             seen = []
             for _ in range(50):
                 rendered = await ContextInjection().wrap(fake_call)(history, None, None)

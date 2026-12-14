@@ -265,6 +265,10 @@ def test_pickle_and_deepcopy_preserve_working_lock():
     assert cloned.mutate("count", lambda n: n + 5) == 6
     assert context.get("count") == 1
 
+    shallow = copy.copy(context)
+    shallow.put("extra", True)
+    assert "extra" not in context.keys()
+
 
 # ============ END Serialization Tests ===============
 

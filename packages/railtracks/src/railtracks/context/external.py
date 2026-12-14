@@ -166,7 +166,8 @@ class MutableExternalContext(ExternalContext):
             fn (Callable[[Any], _T]): Synchronous transform receiving the current
                 value (or ``default`` when absent) and returning the new value.
                 Prefer returning a new value over mutating a shared container in
-                place, and avoid acquiring external locks inside ``fn``.
+                place. ``fn`` runs while the context lock is held, so keep it short
+                and do not block, acquire external locks, or wait on other threads.
             default (Any): Fallback value passed to ``fn`` when ``key`` is absent.
                 If omitted and ``key`` is absent, ``KeyError`` is raised.
 
@@ -197,7 +198,10 @@ class MutableExternalContext(ExternalContext):
             return new_value
 
     def __getstate__(self) -> dict[str, Any]:
-        return {k: v for k, v in self.__dict__.items() if k != "_lock"}
+        with self._lock:
+            state = {k: v for k, v in self.__dict__.items() if k != "_lock"}
+            state["_context_var_store"] = dict(self._context_var_store)
+            return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
