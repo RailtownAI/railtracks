@@ -18,6 +18,7 @@ from typing import (
     Iterable,
     List,
     Literal,
+    Sequence,
     Tuple,
     Type,
     TypeVar,
@@ -42,18 +43,19 @@ from .._exceptions import (
     ProviderTimeoutError,
     RetryError,
 )
-from ..content import ToolCall, ToolCalls
+from ..content import ToolCall
 from ..history import MessageHistory
 from ..message import (
     AssistantMessage,
     Attachment,
+    ContentPart,
     Message,
     Modality,
     ToolMessage,
-    UserMessage,
+    content_text,
 )
 from ..model import ModelBase
-from ..response import MessageInfo, Response
+from ..response import INCOMPLETE_FINISH_REASONS, MessageInfo, Response
 from ..retries import RetryApproach
 from ..tools import Tool
 from ..tools.parameters import Parameter
@@ -80,13 +82,6 @@ _TBaseModel = TypeVar("_TBaseModel", bound=BaseModel)
 # `_bridge_sync_stream` / `_pump_sync_stream`). A dedicated object avoids colliding with any
 # legitimate streamed value.
 _STREAM_DONE = object()
-
-# litellm `finish_reason` values (normalized to OpenAI's) meaning the model stopped before
-# finishing its reply, mapped to the cause logged for it.
-_INCOMPLETE_FINISH_REASONS: Dict[str, str] = {
-    "length": "was cut off at the output token limit",
-    "content_filter": "was stopped by the provider's content filter",
-}
 
 # Dropped unsupported parameters from the request to the model.
 litellm.drop_params = True
@@ -309,7 +304,7 @@ def _log_incomplete_finish(finish_reason: str | None, model_name: str) -> None:
         finish_reason: The `finish_reason` litellm reported for the turn, if any.
         model_name: The model that produced the reply, named in the log.
     """
-    cause = _INCOMPLETE_FINISH_REASONS.get(finish_reason or "")
+    cause = INCOMPLETE_FINISH_REASONS.get(finish_reason or "")
     if cause is not None:
         logger.error(
             "The reply from %s %s (finish_reason=%r) and may be incomplete.",
@@ -333,9 +328,31 @@ def _reply_text(content: str | None, finish_reason: str | None) -> str | None:
     Returns:
         `content` unchanged, or `None` if it is empty and the turn ended early.
     """
-    if not content and finish_reason in _INCOMPLETE_FINISH_REASONS:
+    if not content and finish_reason in INCOMPLETE_FINISH_REASONS:
         return None
     return content
+
+
+def _tool_turn(text: str | None, calls: List[ToolCall]) -> List[ContentPart]:
+    """The content of a tool-calling turn: any text the model spoke, then its calls."""
+    return [text, *calls] if text else list(calls)
+
+
+def _check_structured_finish(finish_reason: str | None) -> None:
+    """Raise when a structured reply ended early, since its JSON is likely incomplete.
+
+    Args:
+        finish_reason: The `finish_reason` litellm reported for the turn, if any.
+
+    Raises:
+        ModelError: If `finish_reason` shows the model stopped before finishing.
+    """
+    cause = INCOMPLETE_FINISH_REASONS.get(finish_reason or "")
+    if cause is not None:
+        raise ModelError(
+            reason=f"The structured reply {cause} (finish_reason={finish_reason!r}), "
+            "so it cannot be parsed into the output schema."
+        )
 
 
 def _echo_reasoning(base: Dict[str, Any], msg: Message) -> None:
@@ -822,19 +839,21 @@ class LiteLLMWrapper(ModelBase, ABC):
         This function handles the normalization of the different response `content` types.
         Any `reasoning_content`/`thinking_blocks` accumulated from the stream are attached
         to the built assistant message. A plain reply with no text whose `finish_reason`
-        shows it ended early gets `None` content, as the non-streaming paths do.
+        shows it ended early gets `None` content, as the non-streaming paths do, and a
+        structured one raises `ModelError` instead of failing to parse.
         """
+        message_info.finish_reason = finish_reason
         structured_response: BaseModel | None = None
 
         if output_schema is not None:
+            _check_structured_finish(finish_reason)
             structured_response = output_schema(**json.loads(accumulated_content))
 
+        message: AssistantMessage[Any]
         if structured_response is not None:
             message = AssistantMessage(content=structured_response)
         elif len(tools) > 0:
-            message = AssistantMessage(
-                content=ToolCalls(tools, text=accumulated_content or None)
-            )
+            message = AssistantMessage(content=_tool_turn(accumulated_content, tools))
         else:
             message = AssistantMessage(
                 content=_reply_text(accumulated_content, finish_reason)
@@ -985,6 +1004,7 @@ class LiteLLMWrapper(ModelBase, ABC):
     def _chat_handle_base(self, raw: ModelResponse, info: MessageInfo):
         message = raw["choices"][0]["message"]
         finish_reason = raw.choices[0].finish_reason
+        info.finish_reason = finish_reason
         _log_incomplete_finish(finish_reason, self._model_name)
         assistant_msg = _attach_reasoning(
             AssistantMessage(content=_reply_text(message["content"], finish_reason)),
@@ -999,7 +1019,10 @@ class LiteLLMWrapper(ModelBase, ABC):
         schema: Type[BaseModel],
     ) -> Response:
         message = raw["choices"][0]["message"]
-        _log_incomplete_finish(raw.choices[0].finish_reason, self._model_name)
+        finish_reason = raw.choices[0].finish_reason
+        info.finish_reason = finish_reason
+        _log_incomplete_finish(finish_reason, self._model_name)
+        _check_structured_finish(finish_reason)
         parsed = schema(**json.loads(message["content"]))
         assistant_msg = _attach_reasoning(AssistantMessage(content=parsed), message)
         return Response(message=assistant_msg, message_info=info)
@@ -1011,6 +1034,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         Handle the response from litellm.completion when using tools.
         """
         choice = raw.choices[0]
+        info.finish_reason = choice.finish_reason
         _log_incomplete_finish(choice.finish_reason, self._model_name)
 
         if not choice.message.tool_calls:
@@ -1034,7 +1058,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         # Keep any text the model returned alongside the tool calls (e.g. "I will
         # check the weather in London for you"), it is part of the answer.
         assistant_msg = _attach_reasoning(
-            AssistantMessage(content=ToolCalls(calls, text=choice.message.content)),
+            AssistantMessage(content=_tool_turn(choice.message.content, calls)),
             choice.message,
         )
 
@@ -1127,13 +1151,24 @@ class LiteLLMWrapper(ModelBase, ABC):
         """
         return self._model_name
 
-    def _to_litellm_attachment_content(
-        self, text: str, attachments: List[Attachment]
-    ) -> List[Dict[str, Any]]:
-        """Build the multimodal content list for a UserMessage with attachments."""
+    def _to_litellm_content(
+        self, parts: Sequence[ContentPart]
+    ) -> str | List[Dict[str, Any]]:
+        """Build the litellm content for a message's text and attachments.
+
+        Text-only content is sent as one string. Content with attachments is sent as a
+        list of content parts in the message's order; empty text parts are left out,
+        since some providers reject them. Tool calls are left out too; they go in the
+        message's `tool_calls` field.
+        """
+        if not any(isinstance(part, Attachment) for part in parts):
+            return content_text(parts)
         return [
-            {"type": "text", "text": text},
-            *(self._to_content_part(attachment) for attachment in attachments),
+            self._to_content_part(part)
+            if isinstance(part, Attachment)
+            else {"type": "text", "text": part}
+            for part in parts
+            if isinstance(part, Attachment) or (isinstance(part, str) and part)
         ]
 
     def _to_content_part(self, attachment: Attachment) -> Dict[str, Any]:
@@ -1179,22 +1214,16 @@ class LiteLLMWrapper(ModelBase, ABC):
         the simple dict format that litellm.completion expects.
         """
         base: Dict[str, Any] = {"role": msg.role}
+        tool_calls = msg.tool_calls
         # handle the special case where the message is a tool so we have to link it to the tool id.
-        if isinstance(msg, UserMessage) and msg.attachment is not None:
-            base["content"] = self._to_litellm_attachment_content(
-                msg.content, msg.attachment
-            )
-
-        elif isinstance(msg, ToolMessage):
-            base["name"] = msg.content.name
-            base["tool_call_id"] = msg.content.identifier
-            base["content"] = msg.content.result
-        # only time this is true is tool calls, need to return litellm.utils.Message
-        elif isinstance(msg.content, list):
-            assert all(isinstance(t_c, ToolCall) for t_c in msg.content)
+        if isinstance(msg, ToolMessage):
+            base["name"] = msg.name
+            base["tool_call_id"] = msg.tool_call_id
+            base["content"] = self._to_litellm_content(msg.content)
+        elif tool_calls:
             # Send back any text that came with the tool calls so the model sees
             # its own full turn on the next request.
-            base["content"] = getattr(msg.content, "text", None) or ""
+            base["content"] = self._to_litellm_content(msg.content)
             base["tool_calls"] = [
                 ChatCompletionMessageToolCall(
                     function=Function(
@@ -1203,7 +1232,7 @@ class LiteLLMWrapper(ModelBase, ABC):
                     id=tool_call.identifier,
                     type="function",
                 )
-                for tool_call in msg.content
+                for tool_call in tool_calls
             ]
             # Copy provider-specific metadata (e.g. Gemini thought_signature)
             # from the raw litellm message without returning it wholesale,
@@ -1231,6 +1260,8 @@ class LiteLLMWrapper(ModelBase, ABC):
         elif isinstance(msg.content, BaseModel):
             # searlize base model to string before passing along
             base["content"] = msg.content.model_dump_json()
+        elif isinstance(msg.content, list):
+            base["content"] = self._to_litellm_content(msg.content)
         else:
             base["content"] = msg.content
 

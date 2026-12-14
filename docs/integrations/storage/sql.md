@@ -154,12 +154,16 @@ Each returned `Document` carries:
 
 | Field / metadata key | Value |
 |---|---|
-| `Document.source` | Value of `source_column` (if set), otherwise the value of `id_column`, otherwise the `table_or_query` string |
+| `Document.source` | `{table_or_query}#{key}`, where `{key}` is the row's `source_column` value, falling back to its `id_column` value, then to `row={N}` (0-based row index) when the column is unset, missing or `NULL` |
 | `Document.type` | `DocumentType.TEXT` |
 | `metadata[<col>]` | One entry per column listed in `metadata_columns` |
 
 When `metadata_columns` is `None`, all columns except `content_columns` and
 `id_column` are included automatically.
+
+`Document.id` is derived from `Document.source`, so `source_column` and
+`id_column` values should be unique and stable across runs. Otherwise rows can
+collide on the same id, or be stored again as new entries after a reload.
 
 ---
 

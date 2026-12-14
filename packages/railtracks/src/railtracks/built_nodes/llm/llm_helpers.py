@@ -1,10 +1,13 @@
 import asyncio
+from collections.abc import Sequence
 from copy import deepcopy
 from typing import (
     Callable,
     Literal,
     Protocol,
     TypeVar,
+    Union,
+    cast,
 )
 
 from pydantic import BaseModel
@@ -26,17 +29,20 @@ from railtracks.llm._exceptions import (
     ProviderRateLimitError,
     ProviderTimeoutError,
 )
-from railtracks.llm.content import ToolCall, ToolCalls, ToolResponse
+from railtracks.llm.content import ToolCall
 from railtracks.llm.history import MessageHistory
 from railtracks.llm.message import (
     AssistantMessage,
+    Attachment,
     Message,
     SystemMessage,
     ToolMessage,
     UserMessage,
+    UserPart,
+    is_part_sequence,
 )
 from railtracks.llm.models._litellm_wrapper import classify_provider_error
-from railtracks.llm.response import Response
+from railtracks.llm.response import INCOMPLETE_FINISH_REASONS, Response
 from railtracks.llm.tools.parameters._base import Parameter
 from railtracks.llm.tools.tool import Tool, ToolCreationError
 from railtracks.nodes.nodes import Node
@@ -44,11 +50,17 @@ from railtracks.validation.node_invocation.validation import check_message_histo
 
 _TStructured = TypeVar("_TStructured", bound=BaseModel)
 
+UserInput = Union[
+    str, MessageHistory, UserMessage, Sequence[Union[Message, str, Attachment]]
+]
+"""What an agent accepts: text, a message, a history, a list of messages, or a list of
+text and attachments. A list may not mix messages with text or attachments."""
+
 
 class StringLLMInvoke(Protocol):
     async def __call__(
         self: Node,
-        user_input: MessageHistory | UserMessage | str | list[Message],
+        user_input: UserInput,
     ) -> StringResponse: ...
 
 
@@ -80,7 +92,7 @@ def _node_error_for(exc: BaseException) -> type[LLMError]:
 class StructuredLLMInvoke(Protocol[_TStructured]):
     async def __call__(
         self: Node,
-        user_input: MessageHistory | UserMessage | str | list[Message],
+        user_input: UserInput,
     ) -> StructuredResponse[_TStructured]: ...
 
 
@@ -105,7 +117,7 @@ def llm_invoke_factory(
 
     async def llm_invoke(
         self: Node,
-        user_input: MessageHistory | UserMessage | str | list[Message],
+        user_input: UserInput,
     ):
         model_invoker = ModelInvoker.create_with_llm_observe(
             model_source,
@@ -165,7 +177,9 @@ def llm_invoke_factory(
                         returned_mess.message
                     )
                 )
-                return prepare_string_response(conversation)
+                return prepare_string_response(
+                    conversation, finish_reason=returned_mess.finish_reason
+                )
             elif path == "Structured":
                 conversation.append(
                     AssistantMessage(returned_mess.message.content).copy_metadata_from(
@@ -173,7 +187,9 @@ def llm_invoke_factory(
                     )
                 )
                 assert schema is not None
-                return prepare_structured_response(conversation, schema)
+                return prepare_structured_response(
+                    conversation, schema, finish_reason=returned_mess.finish_reason
+                )
             elif path == "Tool":
                 await run_tools(returned_mess, conversation, tool_nodes or [])
                 wire = _wire_history(system_message, conversation)
@@ -188,21 +204,17 @@ async def run_tools(
     tool_nodes: list[type[Node]],
 ):
     assert len(tool_nodes) > 0, "No tool nodes provided to run_tools"
-    tool_calls = response.message.tool_calls
-
-    # `tool_calls` is a copy (so the loop can hand it to `invoke_tools` without history
-    # sharing mutable argument dicts), so carry the text over from the response's own
-    # content and copy the reasoning/provider metadata the rebuild would otherwise drop
-    # -- signed thinking blocks (which Anthropic requires echoed back) included.
-    hist_msg = AssistantMessage(
-        content=ToolCalls(
-            tool_calls, text=getattr(response.message.content, "text", None)
-        )
-    ).copy_metadata_from(response.message)
+    # `deepcopy` so history never shares mutable argument dicts with the Response that
+    # `post_llm` middleware may still mutate; `copy_metadata_from` carries the
+    # reasoning/provider metadata the rebuild would otherwise drop -- signed thinking
+    # blocks (which Anthropic requires echoed back) included.
+    hist_msg = AssistantMessage(deepcopy(response.message.content)).copy_metadata_from(
+        response.message
+    )
 
     message_history.append(hist_msg)
 
-    tool_messages = await invoke_tools(tool_calls, tool_nodes)
+    tool_messages = await invoke_tools(hist_msg.tool_calls, tool_nodes)
 
     message_history.extend(tool_messages)
 
@@ -224,23 +236,10 @@ async def invoke_tools(tool_calls: list[ToolCall], tool_nodes: list[type[Node]])
         for x in tool_results
     ]
 
-    tool_ids = [tool_call.identifier for tool_call in tool_calls]
-    tool_names = [tool_call.name for tool_call in tool_calls]
-
-    tool_messages: list[ToolMessage] = []
-
-    for tool_id, tool_name, result in zip(tool_ids, tool_names, stringified_results):
-        tool_messages.append(
-            ToolMessage(
-                ToolResponse(
-                    identifier=tool_id,
-                    name=tool_name,
-                    result=result,
-                )
-            )
-        )
-
-    return tool_messages
+    return [
+        ToolMessage(result, tool_call_id=tool_call.identifier, name=tool_call.name)
+        for tool_call, result in zip(tool_calls, stringified_results)
+    ]
 
 
 async def invoke_tool(tool_call: ToolCall, tool_nodes: list[type[Node]]):
@@ -358,18 +357,24 @@ def process_message(
 
     if len(tool_calls) > 0:
         return "Tool"
-    elif isinstance(content, str):
+    elif content and isinstance(content, list):
         return "Content"
     elif schema is not None and isinstance(content, schema):
         return "Structured"
-    elif content is None:
-        reason = (
-            "The model returned no text content. This can happen when the reply is cut "
-            "off or blocked by the provider's content filter, or when the model answers "
-            "with only audio or images, which are not supported."
-        )
+    elif not content:
+        cause = INCOMPLETE_FINISH_REASONS.get(response.finish_reason or "")
+        if cause is not None:
+            reason = (
+                f"The model returned no text content: the reply {cause} "
+                f"(finish_reason={response.finish_reason!r})."
+            )
+        else:
+            reason = (
+                "The model returned no text content. This can happen when the model "
+                "answers with only audio or images, which are not supported."
+            )
     else:
-        expected = "str" if schema is None else f"str or {schema.__name__}"
+        expected = "text" if schema is None else f"text or {schema.__name__}"
         reason = (
             f"The model returned {type(content).__name__} content; expected {expected}."
         )
@@ -400,8 +405,21 @@ def _wire_history(
 
 
 def create_message_history(
-    user_input: MessageHistory | UserMessage | str | list[Message],
+    user_input: UserInput,
 ) -> MessageHistory:
+    """Turn an agent's input into the message history to send.
+
+    Args:
+        user_input: A history, a message, text, a list of messages, or a list of text
+            and attachments, which becomes one `UserMessage`.
+
+    Returns:
+        A copy of the input as a `MessageHistory`.
+
+    Raises:
+        ValueError: If `user_input` is none of these, or a list mixes messages with
+            text or attachments.
+    """
     message_history: MessageHistory
     if isinstance(user_input, MessageHistory):
         message_history = user_input
@@ -409,20 +427,30 @@ def create_message_history(
         message_history = MessageHistory([user_input])
     elif isinstance(user_input, str):
         message_history = MessageHistory([UserMessage(user_input)])
-    elif isinstance(user_input, list):
-        if not all(isinstance(msg, Message) for msg in user_input):
-            raise ValueError("All items in the list must be instances of Message.")
-        message_history = MessageHistory(user_input)
+    elif is_part_sequence(user_input):
+        items: list[object] = list(user_input)
+        if all(isinstance(msg, Message) for msg in items):
+            message_history = MessageHistory(cast(list[Message], items))
+        elif all(isinstance(part, (str, Attachment)) for part in items):
+            message_history = MessageHistory([UserMessage(cast(list[UserPart], items))])
+        else:
+            raise ValueError(
+                "A list input must hold only Messages, or only text and Attachments."
+            )
     else:
         raise ValueError(
-            "Invalid input type for user_input. Must be MessageHistory, UserMessage, str, or list of Messages."
+            "Invalid input type for user_input. Must be MessageHistory, UserMessage, str, "
+            "a list of Messages, or a list of text and Attachments."
         )
 
     return deepcopy(message_history)
 
 
 def prepare_structured_response(
-    message_history: MessageHistory, schema: type[_TStructured]
+    message_history: MessageHistory,
+    schema: type[_TStructured],
+    *,
+    finish_reason: str | None = None,
 ) -> StructuredResponse[_TStructured]:
     last_message = message_history[-1]
 
@@ -432,18 +460,27 @@ def prepare_structured_response(
         "Content of the last message must be a dict to be converted into a structured response"
     )
 
-    return StructuredResponse(content=content, message_history=message_history)
+    return StructuredResponse(
+        content=content, message_history=message_history, finish_reason=finish_reason
+    )
 
 
 def prepare_string_response(
     message_history: MessageHistory,
+    *,
+    finish_reason: str | None = None,
 ) -> StringResponse:
     last_message = message_history[-1]
 
     content = last_message.content
 
-    assert isinstance(content, str), (
-        "Content of the last message must be a string to be returned as is"
+    assert isinstance(content, list), (
+        "Content of the last message must be text and attachments to be returned as is"
     )
 
-    return StringResponse(content=content, message_history=message_history)
+    # A final reply carries no tool calls: the tool loop only ends on a turn without them.
+    return StringResponse(
+        content=cast(list[UserPart], content),
+        message_history=message_history,
+        finish_reason=finish_reason,
+    )

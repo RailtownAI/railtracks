@@ -37,6 +37,14 @@ def test_message_info_repr_contains_fields():
     assert "system_fingerprint='fp123'" or "system_fingerprint=fp123" in r
 
 
+def test_message_info_finish_reason_defaults_to_none():
+    assert MessageInfo().finish_reason is None
+
+
+def test_message_info_repr_includes_finish_reason():
+    assert "finish_reason='length'" in repr(MessageInfo(finish_reason="length"))
+
+
 # ================ END message_info tests ===============
 
 
@@ -111,6 +119,18 @@ def test_response_reasoning_forwards_from_message():
     message.reasoning_content = "2 + 2 is 4"
     resp = Response(message=message)
     assert resp.reasoning == "2 + 2 is 4"
+
+
+def test_response_finish_reason_forwards_from_message_info():
+    resp = Response(
+        message=AssistantMessage("part"),
+        message_info=MessageInfo(finish_reason="length"),
+    )
+    assert resp.finish_reason == "length"
+
+
+def test_response_finish_reason_is_none_by_default():
+    assert Response(message=AssistantMessage("4")).finish_reason is None
 
 
 def test_response_reasoning_is_none_when_message_has_none():

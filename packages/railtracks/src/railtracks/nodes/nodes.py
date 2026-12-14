@@ -14,7 +14,7 @@ from railtracks.events.node import (
 )
 from railtracks.events.send import emit
 from railtracks.llm.middleware import ModelMiddleware
-from railtracks.llm.tools.tool import Tool
+from railtracks.llm.tools.tool import Tool, to_tool_name
 from railtracks.middleware.chain import MiddlewareChain
 from railtracks.middleware.core import Middleware
 from railtracks.scope_manager import NullScopeManager, ScopeManager
@@ -209,6 +209,39 @@ class Node(ABC, Generic[_P, _TOutput]):
             *cls._user_model_middleware,
         ]  # new middleware goes outermost; a fresh list, but the instances stay shared
         return type(cls.__name__, (cls,), {"_user_model_middleware": new_middleware})
+
+    @classmethod
+    def _with_name(cls, name: str) -> type[Node[_P, _TOutput]]:
+        """
+        Return a subclass of this node that goes by another name.
+
+        The subclass's `name()` returns `name`, and its `tool_info()` carries
+        `to_tool_name(name)` while keeping this node's description and parameters.
+        This node is not modified.
+
+        Args:
+            name: The new name of the node.
+
+        Returns:
+            The renamed subclass.
+        """
+
+        def _name(_cls: type[Node]) -> str:
+            return name
+
+        def _tool_info(sub: type[Node]) -> Tool:
+            tool = super(renamed, sub).tool_info()
+            tool_name = to_tool_name(sub.name())
+            if tool.name == tool_name:
+                return tool
+            return Tool(name=tool_name, detail=tool.detail, parameters=tool.parameters)
+
+        renamed = type(
+            cls.__name__,
+            (cls,),
+            {"name": classmethod(_name), "tool_info": classmethod(_tool_info)},
+        )
+        return renamed
 
     def __repr__(self):
         return f"{self.name()} <{hex(id(self))}>"

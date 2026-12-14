@@ -189,10 +189,51 @@ def _check_duplicate_tool_names(tool_nodes: Iterable[Any] | None) -> None:
                     ExceptionMessageKey.DUPLICATE_TOOL_NAMES_MSG
                 ).format(
                     tool_name=tool_name,
-                    offending_nodes=[n.__name__ for n in offending_nodes],
+                    offending_nodes=_describe_offenders(offending_nodes),
                 ),
                 notes=get_notes(ExceptionMessageKey.DUPLICATE_TOOL_NAMES_NOTES),
             )
+
+
+def _describe_offenders(nodes: list[Any]) -> list[str]:
+    """
+    Label the nodes that share a tool name, for the duplicate-tool-name error.
+
+    Nodes are labelled by class name. When those collide too, as they do for a node and a
+    variant of it made with `rt.couple`, each label also lists the node's middleware.
+
+    Args:
+        nodes: The Node types that share a tool name.
+
+    Returns:
+        One label per node, in order.
+    """
+    class_names = [node.__name__ for node in nodes]
+    if len(set(class_names)) == len(class_names):
+        return class_names
+    return [_label_with_middleware(node) for node in nodes]
+
+
+def _label_with_middleware(node: Any) -> str:
+    """
+    Label a node by its class name and the names of its user-supplied middleware.
+
+    Args:
+        node: The Node type to label.
+
+    Returns:
+        The class name, followed by its middleware and model middleware when it has any.
+    """
+    slots = [
+        ("middleware", getattr(node, "_user_middleware", [])),
+        ("model_middleware", getattr(node, "_user_model_middleware", [])),
+    ]
+    details = [
+        f"{slot}=[{', '.join(m.name for m in middleware)}]"
+        for slot, middleware in slots
+        if middleware
+    ]
+    return f"{node.__name__} ({'; '.join(details)})" if details else node.__name__
 
 
 def _check_no_combined_tools_and_schema(

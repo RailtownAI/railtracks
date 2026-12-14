@@ -95,7 +95,7 @@ async def call(
         # we have to use lazy import here to prevent a circular import issue. This is a must have unfortunately.
         from railtracks import Session
 
-        with Session():
+        with Session(_internal_creation=True):
             result = await _start(node, args=args, kwargs=kwargs)
             return result
 

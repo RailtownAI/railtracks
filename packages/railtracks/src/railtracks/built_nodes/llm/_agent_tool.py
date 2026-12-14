@@ -1,5 +1,6 @@
 """How an agent presents itself, and reads its input, when another agent calls it as a tool."""
 
+import functools
 from typing import Callable
 
 from railtracks.exceptions.errors import NodeCreationError
@@ -36,24 +37,26 @@ def agent_tool_info(
     system_message: SystemMessage | None,
     tool_details: str | None,
     tool_params: list[Parameter] | None,
-) -> Callable[[], Tool]:
+) -> Callable[[str], Tool]:
     """
     Build an agent's `tool_info`, which is what a calling agent sees of it.
 
     A manifest's description and parameters are used as given. Without a manifest, the
-    description is built from the agent's system message. When there are no parameters,
-    the tool takes a single required string, `request`.
+    description is built from the agent's name and system message. When there are no
+    parameters, the tool takes a single required string, `request`.
 
     Args:
-        agent_name: The name of the agent.
+        agent_name: The name of the agent, used in errors raised here.
         system_message: The agent's configured system message, if it has one.
         tool_details: The manifest's description, or None when the agent has no manifest.
         tool_params: The manifest's parameters, if any.
 
     Returns:
-        A callable returning the agent's tool. When the agent has neither a manifest nor a
-        system message, the callable raises NodeCreationError instead, so the agent only
-        fails once it is used as a tool.
+        A callable taking the name the agent goes by and returning its tool, so a
+        renamed agent (see `Node._with_name`) is named and described under its new
+        name. When the agent has neither a manifest nor a system message, the callable
+        raises NodeCreationError instead, so the agent only fails once it is used as a
+        tool.
 
     Raises:
         NodeCreationError: If the manifest's description is blank, or its parameters are
@@ -61,20 +64,25 @@ def agent_tool_info(
     """
     _check_tool_params_and_details(tool_params, tool_details)
 
-    if tool_details is None:
-        tool_details = _describe_from_system_message(agent_name, system_message)
-        if tool_details is None:
-            return lambda: _raise_missing_description(agent_name)
-    else:
+    instructions = system_message.text if system_message is not None else ""
+    if tool_details is not None:
         _check_manifest_description(tool_details, agent_name)
+    elif not instructions.strip():
+        return _raise_missing_description
 
     _check_duplicate_param_names(tool_params or [])
-    tool = Tool(
-        name=to_tool_name(agent_name),
-        detail=tool_details,
-        parameters=tool_params or [request_parameter()],
-    )
-    return lambda: tool
+    parameters = tool_params or [request_parameter()]
+
+    @functools.cache
+    def tool_for(name: str) -> Tool:
+        detail = (
+            tool_details
+            if tool_details is not None
+            else _default_description(name, instructions)
+        )
+        return Tool(name=to_tool_name(name), detail=detail, parameters=parameters)
+
+    return tool_for
 
 
 def agent_tool_arguments(
@@ -130,24 +138,19 @@ def _prepare_request(**kwargs: object) -> AgentToolArguments:
     return {"user_input": str(kwargs[REQUEST_PARAMETER_NAME])}
 
 
-def _describe_from_system_message(
-    agent_name: str, system_message: SystemMessage | None
-) -> str | None:
+def _default_description(agent_name: str, instructions: str) -> str:
     """
     Describe an agent to a calling agent using its system message.
 
     Args:
         agent_name: The name of the agent.
-        system_message: The agent's configured system message, if it has one.
+        instructions: The text of the agent's system message.
 
     Returns:
-        The description, or None if the agent has no system message or it is blank.
+        The description.
     """
-    if system_message is None or not system_message.text.strip():
-        return None
-
     return DEFAULT_DESCRIPTION_TEMPLATE.format(
-        agent_name=agent_name, instructions=system_message.text
+        agent_name=agent_name, instructions=instructions
     )
 
 

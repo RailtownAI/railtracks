@@ -1,8 +1,15 @@
 from typing import Literal, TypeVar
 
-from railtracks.llm.content import Content
+from pydantic import BaseModel
 
-from .message import Message, Role
+from .message import Attachment, Content, Message, Role
+
+# litellm `finish_reason` values (normalized to OpenAI's) meaning the model stopped before
+# finishing its reply, mapped to the cause named in logs and errors.
+INCOMPLETE_FINISH_REASONS: dict[str, str] = {
+    "length": "was cut off at the output token limit",
+    "content_filter": "was stopped by the provider's content filter",
+}
 
 
 class MessageInfo:
@@ -15,6 +22,7 @@ class MessageInfo:
         model_name: str | None = None,
         total_cost: float | None = None,
         system_fingerprint: str | None = None,
+        finish_reason: str | None = None,
     ):
         """
         Creates a new instance of a message info object.
@@ -26,6 +34,9 @@ class MessageInfo:
             model_name: The name of the model used to generate the response.
             total_cost: The total cost of the request, if applicable.
             system_fingerprint: A unique identifier for the system that processed the request.
+            finish_reason: Why the model stopped, normalized by litellm to OpenAI's values
+                ("stop", "length", "content_filter", "tool_calls"; e.g. Anthropic's
+                "max_tokens" becomes "length"), or None if the provider reported none.
         """
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
@@ -33,6 +44,7 @@ class MessageInfo:
         self.model_name = model_name
         self.total_cost = total_cost
         self.system_fingerprint = system_fingerprint
+        self.finish_reason = finish_reason
 
     @property
     def total_tokens(self):
@@ -53,7 +65,8 @@ class MessageInfo:
             f"latency={self.latency}, "
             f"model_name={self.model_name}, "
             f"total_cost={self.total_cost}, "
-            f"system_fingerprint={self.system_fingerprint})"
+            f"system_fingerprint={self.system_fingerprint}, "
+            f"finish_reason={self.finish_reason!r})"
         )
 
 
@@ -103,27 +116,43 @@ class Response:
         return self._message_info
 
     @property
+    def finish_reason(self) -> str | None:
+        """Why the model stopped, or None if the provider reported no reason.
+
+        litellm normalizes the value to OpenAI's terms, so check for "stop", "length",
+        "content_filter" or "tool_calls", not the provider's own value (Anthropic's
+        "max_tokens" arrives as "length"). "length" or "content_filter" means the reply
+        ended early and may be incomplete.
+        """
+        return self._message_info.finish_reason
+
+    @property
     def text(self) -> str:
         """
-        The plain-text content of the response message.
+        The text of the response message.
 
-        This is a typed convenience accessor for the common case where the model returned
-        text (e.g. the final `Response` of `astream_chat`).
+        Text parts are joined with newlines. For a tool-calling turn this is the text the
+        model spoke alongside its calls, which may be empty.
 
         Returns:
-            str: The message's text content.
+            str: The message's text.
 
         Raises:
-            TypeError: If the message content is not a string (e.g. tool calls or a
-                structured/pydantic output). Access `message.content` directly for those.
+            TypeError: If the message holds structured (pydantic) output. Access
+                `message.content` directly for that.
         """
         content = self._message.content
-        if not isinstance(content, str):
+        if isinstance(content, BaseModel):
             raise TypeError(
-                f"Response content is not text; it is {type(content).__name__}. "
-                "Access `response.message.content` directly for non-text content."
+                f"Response content is structured output ({type(content).__name__}), "
+                "not text. Access `response.message.content` directly."
             )
-        return content
+        return self._message.text
+
+    @property
+    def attachments(self) -> list[Attachment]:
+        """The attachments in the response message, in order."""
+        return self._message.attachments
 
     @property
     def reasoning(self) -> str | None:

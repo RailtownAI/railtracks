@@ -2,6 +2,7 @@ import uuid
 
 import pytest
 from railtracks.exceptions import NodeCreationError
+from railtracks.llm import Parameter, Tool
 from railtracks.nodes.nodes import DebugDetails, LatencyDetails, Node, NodeState
 
 
@@ -141,3 +142,60 @@ def test_nodestate_roundtrip():
     state = NodeState(node)
     node2 = state.instantiate()
     assert node2 is node
+
+
+class Shout(Node[[str], str]):
+    async def invoke(self, text: str) -> str:
+        return text.upper()
+
+    @classmethod
+    def name(cls) -> str:
+        return "Shout"
+
+    @classmethod
+    def type(cls):
+        return "Tool"
+
+    @classmethod
+    def tool_info(cls) -> Tool:
+        return Tool(
+            name="shout",
+            detail="Shouts the text.",
+            parameters=[Parameter(name="text", description="d", param_type="string")],
+        )
+
+
+def test_with_name_returns_a_renamed_subclass():
+    renamed = Shout._with_name("Loud Voice")
+
+    assert issubclass(renamed, Shout)
+    assert renamed.name() == "Loud Voice"
+    assert Shout.name() == "Shout"
+
+
+def test_with_name_renames_the_tool_and_keeps_its_description_and_parameters():
+    tool = Shout._with_name("Loud Voice 2.0").tool_info()
+
+    assert tool.name == "Loud_Voice_2_0"
+    assert tool.detail == "Shouts the text."
+    assert [p.name for p in tool.parameters or []] == ["text"]
+    assert Shout.tool_info().name == "shout"
+
+
+def test_with_name_twice_uses_the_latest_name():
+    renamed = Shout._with_name("First")._with_name("Second")
+
+    assert renamed.name() == "Second"
+    assert renamed.tool_info().name == "Second"
+
+
+def test_with_name_on_a_node_without_a_tool_keeps_raising():
+    renamed = ErrorNode._with_name("Renamed Error")
+
+    assert renamed.name() == "Renamed Error"
+    with pytest.raises(NotImplementedError):
+        renamed.tool_info()
+
+
+async def test_with_name_instances_run_the_original_body():
+    assert await Shout._with_name("Loud Voice")().invoke("hi") == "HI"

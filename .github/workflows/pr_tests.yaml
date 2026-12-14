@@ -82,6 +82,7 @@ jobs:
     outputs:
       core: ${{ steps.filter.outputs.core }}
       retrieval: ${{ steps.filter.outputs.retrieval }}
+      ci_scripts: ${{ steps.filter.outputs.ci_scripts }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -108,6 +109,34 @@ jobs:
               - 'packages/railtracks/pyproject.toml'
               - '.github/workflows/pr_tests.yaml'
               - '.github/actions/install-deps/**'
+            ci_scripts:
+              - '.github/scripts/**'
+              - '.github/workflows/pr_tests.yaml'
+
+  ci_script_tests:
+    name: CI Script Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+      - ruff-lint
+      - check-licenses
+      - changes
+    if: needs.changes.outputs.ci_scripts == 'true'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "${{ env.PYTHON_VERSION }}"
+
+      # The triage scripts import each other by module name and use only the
+      # standard library, so they run from their own directory with no install.
+      - name: Run PR triage script tests
+        working-directory: .github/scripts
+        run: python -m unittest discover --verbose
 
   unit_tests:
     name: Unit Tests

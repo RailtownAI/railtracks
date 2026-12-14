@@ -177,6 +177,7 @@ def _latency(row: dict[str, Any]) -> float | None:
 def _build_tree(
     node_rows: list[dict[str, Any]],
     guardrails_by_node: dict[str, list[dict[str, Any]]],
+    decision_node_ids: set[str],
 ) -> list[TreeNode]:
     """Parent nodes and their descendants into a nested list of ``TreeNode``.
 
@@ -210,6 +211,7 @@ def _build_tree(
                 node_type=row["node_type"],
                 latency_seconds=_latency(row) or 0.0,
                 failed=bool(row["failed"]),
+                is_decision=nid in decision_node_ids,
                 guardrails=[Guardrail(**g) for g in guardrails_by_node.get(nid, [])],
                 children=[built[c] for c in children_of.get(nid, []) if c in built],
             )
