@@ -52,7 +52,7 @@ An audio reply's transcript is its text, so it streams as ordinary `str` chunks 
 --8<-- "docs/scripts/streaming.py:astream_media"
 ```
 
-OpenAI streams audio in the `pcm16` format only, and rejects a streamed request that asks for another. The final result holds the same media as a buffered call: each image, and the whole clip as one audio [`Attachment`](../../documentation/agent_design/llms/modalities.md#the-attachment-object), with the transcript as its text when the model spoke no other text. An agent with an `output_schema` streams no media, since its result is your pydantic model. When the conversation continues, the reply is sent back to the model as its text only, since chat APIs reject audio and images in an assistant turn.
+OpenAI streams audio in the `pcm16` format only, and rejects a streamed request that asks for another. The final result holds the same media as a buffered call: each image, and the whole clip as one audio [`Attachment`](../../documentation/agent_design/llms/modalities.md#the-attachment-object). The `MediaChunk`s stay raw `audio/pcm`, while the final attachment is wrapped as 24 kHz mono `audio/wav`; the transcript is its text when the model spoke no other text. An agent with an `output_schema` streams no media, since its result is your pydantic model. When the conversation continues, railtracks sends the assistant turn back as its text only. OpenAI rejects audio in that turn, Anthropic rejects images, and Gemini needs a signature on each image that railtracks does not keep yet.
 
 ### Streaming inside a `@function_node`
 

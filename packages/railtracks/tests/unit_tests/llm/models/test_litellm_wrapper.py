@@ -1,8 +1,10 @@
 import asyncio
 import base64
 import gc
+import io
 import logging
 import threading
+import wave
 from json import JSONDecodeError
 from typing import get_args
 from unittest.mock import PropertyMock, patch
@@ -2259,12 +2261,34 @@ class TestMediaOutput:
             MediaChunk(_PCM_B, "audio/pcm"),
         ]
         assert [item.modality for item in items[2:]] == ["audio", "audio"]
-        assert final.message.content == [
-            "Hello",
-            Attachment.from_bytes(_PCM_A + _PCM_B, mime_type="audio/pcm"),
-        ]
+        assert final.message.content[0] == "Hello"
         assert final.text == "Hello"
         assert [a.modality for a in final.attachments] == ["audio"]
+        attachment = final.attachments[0]
+        assert attachment.mime_type == "audio/wav"
+        with wave.open(io.BytesIO(attachment.data), "rb") as wav:
+            assert wav.getnchannels() == 1
+            assert wav.getsampwidth() == 2
+            assert wav.getframerate() == 24000
+            assert wav.readframes(wav.getnframes()) == _PCM_A + _PCM_B
+
+    def test_transcript_before_written_text_wins_in_stream_and_final_reply(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        chunks = [
+            _media_chunk(
+                audio={"data": _b64(_PCM_A), "transcript": "spoken "}
+            ),
+            _delta_chunk(content="written"),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == ["spoken ", MediaChunk(_PCM_A, "audio/pcm")]
+        assert "".join(item for item in items if isinstance(item, str)) == final.text
+        assert final.text == "spoken "
 
     def test_a_transcript_after_written_text_is_not_streamed(
         self, mock_litellm_wrapper
@@ -2365,11 +2389,11 @@ class TestMediaOutput:
         chat = wrapper._chat_handle_base(buffered, MessageInfo())
         with_tools = wrapper._chat_with_tools_handler_base(buffered, MessageInfo())
 
-        assert final.message.content == [
-            "Hi there",
-            Attachment.from_bytes(_PCM_A + _PCM_B, mime_type="audio/pcm"),
-            Attachment(_PNG_URI),
-        ]
+        assert final.message.content[0] == "Hi there"
+        assert final.message.content[2] == Attachment(_PNG_URI)
+        assert final.attachments[0].mime_type == "audio/wav"
+        with wave.open(io.BytesIO(final.attachments[0].data), "rb") as wav:
+            assert wav.readframes(wav.getnframes()) == _PCM_A + _PCM_B
         assert chat.message.content == final.message.content
         assert with_tools.message.content == final.message.content
 

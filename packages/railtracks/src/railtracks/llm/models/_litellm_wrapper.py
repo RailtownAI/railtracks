@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import mimetypes
 import threading
 import time
+import wave
 from abc import ABC
 from json import JSONDecodeError
 from typing import (
@@ -448,8 +450,23 @@ def _decode_audio(encoded: Any) -> bytes:
         return b""
 
 
-def _audio_attachment(data: bytes, mime_type: str | None) -> Attachment:
+def _pcm16_to_wav(pcm: bytes) -> bytes:
+    """Wrap OpenAI's 24 kHz mono 16-bit PCM output in a WAV container."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(24000)
+        wav.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def _audio_attachment(
+    data: bytes, mime_type: str | None, *, pcm16_output: bool = False
+) -> Attachment:
     """Wrap returned audio bytes, sniffing their type when the request named none."""
+    if pcm16_output:
+        return Attachment.from_bytes(_pcm16_to_wav(data), mime_type="audio/wav")
     return Attachment.from_bytes(data, mime_type=mime_type or _sniff_audio_mime(data))
 
 
@@ -490,9 +507,16 @@ class _StreamedMedia:
     With `keep=False` it ignores every delta, for a reply that cannot hold media.
     """
 
-    def __init__(self, audio_mime: str | None, *, keep: bool = True) -> None:
+    def __init__(
+        self,
+        audio_mime: str | None,
+        *,
+        keep: bool = True,
+        pcm16_output: bool = False,
+    ) -> None:
         self._keep = keep
         self._audio_mime = audio_mime
+        self._pcm16_output = pcm16_output
         self._audio = bytearray()
         self._images: List[Attachment] = []
         self.transcript = ""
@@ -531,7 +555,17 @@ class _StreamedMedia:
         """The whole turn's media: the audio as one attachment, then the images."""
         audio = bytes(self._audio)
         return [
-            *([_audio_attachment(audio, self._audio_mime)] if audio else []),
+            *(
+                [
+                    _audio_attachment(
+                        audio,
+                        self._audio_mime,
+                        pcm16_output=self._pcm16_output,
+                    )
+                ]
+                if audio
+                else []
+            ),
             *self._images,
         ]
 
@@ -789,16 +823,14 @@ class LiteLLMWrapper(ModelBase, ABC):
             completion_time = time.time() - start_time
             return completion, completion_time
 
-    def _output_audio_mime(self) -> str | None:
-        """The MIME type of the audio this model was asked to return, from its `audio` option.
-
-        None for a format railtracks does not know, so the audio's type is sniffed instead.
-        """
+    def _output_audio_format(self) -> str | None:
         audio = self._extra_completion_kwargs.get("audio")
         audio_format = audio.get("format") if isinstance(audio, Mapping) else None
-        if not isinstance(audio_format, str):
-            return None
-        return _OUTPUT_AUDIO_MIME_TYPES.get(audio_format.strip().lower())
+        return audio_format.strip().lower() if isinstance(audio_format, str) else None
+
+    def _output_audio_mime(self) -> str | None:
+        """The MIME type of the requested audio format, or None when it is unknown."""
+        return _OUTPUT_AUDIO_MIME_TYPES.get(self._output_audio_format())
 
     def _output_media(self, message: Any) -> Tuple[List[Attachment], str]:
         """Read the audio and images on a litellm message, with the audio's transcript."""
@@ -808,7 +840,14 @@ class LiteLLMWrapper(ModelBase, ABC):
             return media, ""
         data = _decode_audio(_field(audio, "data"))
         if data:
-            media.insert(0, _audio_attachment(data, self._output_audio_mime()))
+            media.insert(
+                0,
+                _audio_attachment(
+                    data,
+                    self._output_audio_mime(),
+                    pcm16_output=self._output_audio_format() == "pcm16",
+                ),
+            )
         return media, _field(audio, "transcript") or ""
 
     # ================ START Streaming Handlers ===============
@@ -902,7 +941,11 @@ class LiteLLMWrapper(ModelBase, ABC):
         `MediaChunk`, then one final `Response` holding the whole turn, media included.
         """
         # Structured output is a pydantic model, which holds no media.
-        media = _StreamedMedia(self._output_audio_mime(), keep=output_schema is None)
+        media = _StreamedMedia(
+            self._output_audio_mime(),
+            keep=output_schema is None,
+            pcm16_output=self._output_audio_format() == "pcm16",
+        )
         accumulated_content = ""
         # Accumulate the human-readable reasoning text here; the signed `thinking_blocks`
         # are reassembled from the raw chunks after the stream drains (see below).
@@ -954,7 +997,7 @@ class LiteLLMWrapper(ModelBase, ABC):
                     )
 
             # A delta can carry text beside tool calls, so it is read either way.
-            if choice.delta.content:
+            if choice.delta.content and (accumulated_content or not media.transcript):
                 content = self._handle_content_delta(choice.delta.content)
                 accumulated_content += content
                 yield content
