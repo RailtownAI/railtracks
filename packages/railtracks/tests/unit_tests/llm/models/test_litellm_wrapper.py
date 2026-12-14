@@ -2266,6 +2266,7 @@ class TestMediaOutput:
         assert [a.modality for a in final.attachments] == ["audio"]
         attachment = final.attachments[0]
         assert attachment.mime_type == "audio/wav"
+        assert attachment.data is not None
         with wave.open(io.BytesIO(attachment.data), "rb") as wav:
             assert wav.getnchannels() == 1
             assert wav.getsampwidth() == 2
@@ -2277,9 +2278,7 @@ class TestMediaOutput:
     ):
         wrapper = _audio_wrapper(mock_litellm_wrapper)
         chunks = [
-            _media_chunk(
-                audio={"data": _b64(_PCM_A), "transcript": "spoken "}
-            ),
+            _media_chunk(audio={"data": _b64(_PCM_A), "transcript": "spoken "}),
             _delta_chunk(content="written"),
             _delta_chunk(finish_reason="stop"),
         ]
@@ -2392,7 +2391,9 @@ class TestMediaOutput:
         assert final.message.content[0] == "Hi there"
         assert final.message.content[2] == Attachment(_PNG_URI)
         assert final.attachments[0].mime_type == "audio/wav"
-        with wave.open(io.BytesIO(final.attachments[0].data), "rb") as wav:
+        audio_attachment = final.attachments[0]
+        assert audio_attachment.data is not None
+        with wave.open(io.BytesIO(audio_attachment.data), "rb") as wav:
             assert wav.readframes(wav.getnframes()) == _PCM_A + _PCM_B
         assert chat.message.content == final.message.content
         assert with_tools.message.content == final.message.content

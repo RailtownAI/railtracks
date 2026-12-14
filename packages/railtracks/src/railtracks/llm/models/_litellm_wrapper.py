@@ -464,7 +464,7 @@ def _pcm16_to_wav(pcm: bytes) -> bytes:
 def _audio_attachment(
     data: bytes, mime_type: str | None, *, pcm16_output: bool = False
 ) -> Attachment:
-    """Wrap returned audio bytes, sniffing their type when the request named none."""
+    """Wrap returned audio, adding WAV headers for requested PCM16 output."""
     if pcm16_output:
         return Attachment.from_bytes(_pcm16_to_wav(data), mime_type="audio/wav")
     return Attachment.from_bytes(data, mime_type=mime_type or _sniff_audio_mime(data))
@@ -554,20 +554,17 @@ class _StreamedMedia:
     def attachments(self) -> List[Attachment]:
         """The whole turn's media: the audio as one attachment, then the images."""
         audio = bytes(self._audio)
-        return [
-            *(
-                [
-                    _audio_attachment(
-                        audio,
-                        self._audio_mime,
-                        pcm16_output=self._pcm16_output,
-                    )
-                ]
-                if audio
-                else []
-            ),
-            *self._images,
-        ]
+        attachments: List[Attachment] = []
+        if audio:
+            attachments.append(
+                _audio_attachment(
+                    audio,
+                    self._audio_mime,
+                    pcm16_output=self._pcm16_output,
+                )
+            )
+        attachments.extend(self._images)
+        return attachments
 
 
 class StreamedToolCall(BaseModel):
@@ -830,7 +827,12 @@ class LiteLLMWrapper(ModelBase, ABC):
 
     def _output_audio_mime(self) -> str | None:
         """The MIME type of the requested audio format, or None when it is unknown."""
-        return _OUTPUT_AUDIO_MIME_TYPES.get(self._output_audio_format())
+        audio_format = self._output_audio_format()
+        return (
+            _OUTPUT_AUDIO_MIME_TYPES.get(audio_format)
+            if audio_format is not None
+            else None
+        )
 
     def _output_media(self, message: Any) -> Tuple[List[Attachment], str]:
         """Read the audio and images on a litellm message, with the audio's transcript."""
