@@ -514,7 +514,7 @@ async def test_prompt_injection_sees_consistent_multi_key_snapshot():
     writer_errors: list[BaseException] = []
 
     async def fake_call(message_history, schema, tools):
-        return message_history[0].content
+        return message_history[0].text
 
     @rt.function_node
     async def node(history):
