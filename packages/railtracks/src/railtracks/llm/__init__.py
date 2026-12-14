@@ -11,10 +11,12 @@ from .history import MessageHistory
 from .message import (
     AssistantMessage,
     Attachment,
+    ContentPart,
     Message,
     SystemMessage,
     ToolMessage,
     UserMessage,
+    UserPart,
 )
 from .model import ModelBase
 from .models import (
@@ -69,6 +71,8 @@ __all__ = [
     "ToolResponse",
     "UserMessage",
     "Attachment",
+    "ContentPart",
+    "UserPart",
     "SystemMessage",
     "AssistantMessage",
     "Message",

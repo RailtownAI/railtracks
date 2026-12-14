@@ -43,7 +43,7 @@ def get_image_files(images_dir):
 @pytest.mark.parametrize("image_file", get_image_files("images"))
 def test_user_message_with_local_file(image_file):
     msg = UserMessage(content="desc", attachment=str(image_file))
-    att = msg.attachment[0]
+    att = msg.attachments[0]
     assert att.type == "local"
     assert att.encoding.startswith("data:image/")
     # Check that the encoding is valid base64
@@ -56,7 +56,7 @@ def test_user_message_with_base64(image_file):
     with open(image_file, "rb") as f:
         b64 = base64.b64encode(f.read()).decode("utf-8")
     msg = UserMessage(content="desc", attachment=b64)
-    att = msg.attachment[0]
+    att = msg.attachments[0]
     assert att.type == "data_uri"
     assert att.encoding.startswith("data:image/")
     header, b64_out = att.encoding.split(",", 1)
@@ -83,7 +83,7 @@ def test_user_message_with_data_uri(image_file):
     mime = mime_map.get(ext, ext)
     data_uri = f"data:image/{mime};base64,{b64}"
     msg = UserMessage(content="desc", attachment=data_uri)
-    att = msg.attachment[0]
+    att = msg.attachments[0]
     assert att.type == "data_uri"
     assert att.encoding == ensure_data_uri(data_uri)
     header, b64_out = att.encoding.split(",", 1)
@@ -93,8 +93,7 @@ def test_user_message_with_data_uri(image_file):
 def test_user_message_with_plain_base64():
     b64 = make_png_base64()
     msg = UserMessage(content="desc", attachment=b64)
-    assert msg.attachment is not None
-    att = msg.attachment[0]
+    att = msg.attachments[0]
     assert att.type == "data_uri"
     assert att.encoding.startswith("data:image/png;base64,")
 
@@ -103,7 +102,7 @@ def test_user_message_with_valid_data_uri():
     b64 = make_png_base64()
     data_uri = f"data:image/png;base64,{b64}"
     msg = UserMessage(content="desc", attachment=data_uri)
-    att = msg.attachment[0]
+    att = msg.attachments[0]
     assert att.type == "data_uri"
     assert att.encoding == ensure_data_uri(data_uri)
 
@@ -131,7 +130,7 @@ def test_user_message_with_url(monkeypatch):
 
     monkeypatch.setattr(encoding_mod.request, "urlopen", lambda url: DummyResponse())
     msg = UserMessage(content="desc", attachment="https://example.com/img.png")
-    att = msg.attachment[0]
+    att = msg.attachments[0]
     assert att.type == "url"
     assert att.url == "https://example.com/img.png"
 
@@ -141,6 +140,6 @@ def test_user_message_multiple_attachments(tmp_path):
     img_file.write_bytes(b"\x89PNG\r\n\x1a\n123456")
     b64 = make_png_base64()
     msg = UserMessage(content="desc", attachment=[str(img_file), b64])
-    assert len(msg.attachment) == 2
-    assert msg.attachment[0].type == "local"
-    assert msg.attachment[1].type == "data_uri"
+    assert len(msg.attachments) == 2
+    assert msg.attachments[0].type == "local"
+    assert msg.attachments[1].type == "data_uri"
