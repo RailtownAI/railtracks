@@ -1646,3 +1646,56 @@ def test_tree_and_graph_flag_the_same_entry_point(
     # not_started's edge has a null source too, but no caller was recorded.
     root_edges = {e["target"] for e in graph["edges"] if e["source"] is None}
     assert root_edges == {"entry", "not_started"}
+
+
+_BLOCKED_ENTRY_SESSION = "55555555-6666-7777-8888-999999999999"
+
+
+def test_entry_point_blocked_before_it_ran_is_still_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``@wrap_node`` guard on the entry point raises before it runs, so no
+    ``node.invocation`` is emitted and only its ``node.destruction`` records the
+    null parent."""
+    _write_events(
+        tmp_path,
+        _BLOCKED_ENTRY_SESSION,
+        _event(
+            "session.started",
+            "session.started",
+            _BLOCKED_ENTRY_SESSION,
+            {"session_id": _BLOCKED_ENTRY_SESSION},
+        ),
+        _event(
+            "node.creation-guarded",
+            "node.creation",
+            _BLOCKED_ENTRY_SESSION,
+            {"node_id": "guarded", "name": "guarded", "node_type": "Agent"},
+        ),
+        _event(
+            "node.destruction-guarded",
+            "node.destruction",
+            _BLOCKED_ENTRY_SESSION,
+            {
+                "parent_type": "node",
+                "parent_node_id": "guarded",
+                "spatial_parent_type": "node",
+                "spatial_parent_node_id": None,
+                "status": "failure",
+            },
+        ),
+    )
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+
+    tree = client.get(f"/api/v2/sessions/{_BLOCKED_ENTRY_SESSION}").json()["tree"]
+    graph = client.get(f"/api/v2/sessions/{_BLOCKED_ENTRY_SESSION}/graph").json()
+
+    [guarded] = tree
+    assert (guarded["node_id"], guarded["failed"], guarded["is_entry_point"]) == (
+        "guarded",
+        True,
+        True,
+    )
+    [graph_node] = graph["nodes"]
+    assert (graph_node["id"], graph_node["is_entry_point"]) == ("guarded", True)

@@ -367,8 +367,9 @@ class TreeNode(BaseModel):
     failed: bool = False
     #: A Tool node that made decision requests; ``node_type`` stays "Tool".
     is_decision: bool = False
-    #: The session's entry point: a recorded invocation with no spatial parent.
-    #: The same node carries the flag in ``GraphNode``.
+    #: The session's entry point: a null spatial parent recorded by the node's
+    #: invocation or, for a node blocked before it ran, its destruction. The same
+    #: node carries the flag in ``GraphNode``.
     is_entry_point: bool = False
     guardrails: list[Guardrail] = Field(default_factory=list)
     children: list[TreeNode] = Field(default_factory=list)
