@@ -279,6 +279,26 @@ def test_function_calling_support_checked_against_catalog_name(mock_response):
     assert mock_supports.call_args.kwargs["model"] == "ollama/test-model"
 
 
+def test_custom_domain_trailing_slash_stripped(mock_response):
+    """A trailing slash on `custom_domain` doesn't double up in request paths."""
+    with patch("requests.get", return_value=mock_response) as mock_get:
+        ollama = OllamaLLM(
+            "test-model", domain="custom", custom_domain="http://gpu-box:11434/"
+        )
+    assert ollama.domain == "http://gpu-box:11434"
+    mock_get.assert_called_once_with("http://gpu-box:11434/api/tags")
+    with patch(
+        "requests.post", return_value=_show_response(["completion", "tools"])
+    ) as mock_post:
+        with patch.object(litellm, "completion") as mock_completion:
+            mock_completion.return_value = litellm.utils.ModelResponse(
+                choices=[{"message": {"content": "ok"}}]
+            )
+            ollama.chat_with_tools(MessageHistory([UserMessage(content="hi")]), [])
+    assert mock_post.call_args.args[0] == "http://gpu-box:11434/api/show"
+    assert mock_completion.call_args.kwargs["api_base"] == "http://gpu-box:11434"
+
+
 def test_tool_support_read_from_configured_server_once(mock_response):
     """The capability check asks the configured server, and only on the first tool call."""
     with patch("requests.get", return_value=mock_response):

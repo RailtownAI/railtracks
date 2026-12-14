@@ -131,7 +131,7 @@ class OllamaLLM(LiteLLMWrapper):
                     raise OllamaError(
                         "Custom domain must be provided when domain is set to 'custom'"
                     )
-                self.domain = custom_domain
+                self.domain = custom_domain.strip().rstrip("/")
 
         super().__init__(
             model_name=model_name,
