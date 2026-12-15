@@ -75,7 +75,7 @@ def sales_chart(quarter: str) -> list[str | rt.llm.Attachment]:
 
 Any other return value reaches the model as its text, as before, so a list of strings still arrives as one string. An [agent used as a tool](agents_as_tools.md) passes the attachments in its reply up the same way.
 
-Anthropic and Gemini models get images and PDFs inside the tool result. Other providers, such as OpenAI, take only text there, so railtracks sends the media in a user message right after the tool results, says it came from the tools, and leaves a note in each result. Media a model cannot take at all raises `AttachmentNotSupportedError` before the call, as a user's attachment does.
+Anthropic and Gemini models get images and PDFs inside the tool result. Any other media, and all media on providers that take only text there such as OpenAI, goes in a user message right after the tool results, which says it came from the tools, and each result keeps a note in its place. Media a model cannot take at all fails before the call, as a user's attachment does: the model raises `AttachmentNotSupportedError` (or `ValueError` when the model's catalog entry lacks PDF input), which an agent surfaces as `LLMError`.
 
 ## Supported docstring styles
 
