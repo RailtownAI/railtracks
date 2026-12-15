@@ -1,8 +1,17 @@
-from typing import Literal, TypeVar
+from dataclasses import dataclass, field
+from typing import Literal, TypeAlias, TypeVar, Union
 
 from pydantic import BaseModel
 
-from .message import Attachment, Content, Message, Role
+from .message import (
+    Attachment,
+    Content,
+    Message,
+    Modality,
+    Role,
+    _modality_for_mime,
+    _validate_mime_type,
+)
 
 # litellm `finish_reason` values (normalized to OpenAI's) meaning the model stopped before
 # finishing its reply, mapped to the cause named in logs and errors.
@@ -71,6 +80,36 @@ class MessageInfo:
 
 
 _T = TypeVar("_T", bound=Content)
+
+
+@dataclass(frozen=True)
+class MediaChunk:
+    """A piece of media a model streams, yielded between the text chunks.
+
+    Audio arrives as many chunks, to be played or saved in order, and its transcript streams
+    as ordinary `str` chunks. An image arrives whole, in one chunk. The final `Response`
+    holds the same media, assembled into attachments.
+
+    Attributes:
+        data: The bytes this chunk adds.
+        mime_type: The MIME type, a bare `type/subtype`, stored lowercased. Streamed OpenAI audio is `"audio/pcm"`: headerless
+            16-bit little-endian mono PCM at 24 kHz.
+    """
+
+    data: bytes = field(repr=False)
+    mime_type: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mime_type, str):
+            raise TypeError(
+                f"mime_type must be a str, got {type(self.mime_type).__name__}."
+            )
+        object.__setattr__(self, "mime_type", _validate_mime_type(self.mime_type))
+
+    @property
+    def modality(self) -> Modality:
+        """What the chunk holds, from its MIME type, as for an `Attachment`."""
+        return _modality_for_mime(self.mime_type)
 
 
 class Response:
@@ -182,3 +221,7 @@ class Response:
     def encode(self):
         # TODO: implement a more expansive serialization of the message info and message content, if needed
         return {"message": self._message}
+
+
+StreamItem: TypeAlias = Union[str, MediaChunk, Response]
+"""An item a model stream yields: text and media chunks, then one final `Response`."""
