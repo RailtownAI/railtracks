@@ -57,6 +57,26 @@ Allowing your agents to use your `python` functions as tools for your agents is 
 
     Tool names keep only ASCII letters, digits, `_` and `-`, up to 64 characters, because that is what model providers accept. Any other character becomes `_`, so `name="Get Weather"` reaches the model as `Get_Weather`, and two names that differ only in such characters collide.
 
+## Returning images and files
+
+A tool can hand the model an image, a PDF or other media by returning an [`Attachment`](../llms/modalities.md#the-attachment-object), or a list of text and attachments in the order the model should read them:
+
+```python
+@rt.function_node
+def sales_chart(quarter: str) -> list[str | rt.llm.Attachment]:
+    """Draw the sales chart for a quarter.
+
+    Args:
+        quarter: The quarter, such as "2026-Q3".
+    """
+    chart = rt.llm.Attachment.from_bytes(render_chart(quarter), mime_type="image/png")
+    return [f"Sales for {quarter}:", chart]
+```
+
+Any other return value reaches the model as its text, as before, so a list of strings still arrives as one string. An [agent used as a tool](agents_as_tools.md) passes the attachments in its reply up the same way.
+
+Anthropic and Gemini models get images and PDFs inside the tool result. Other providers, such as OpenAI, take only text there, so railtracks sends the media in a user message right after the tool results, says it came from the tools, and leaves a note in each result. Media a model cannot take at all raises `AttachmentNotSupportedError` before the call, as a user's attachment does.
+
 ## Supported docstring styles
 
 The same tool written in each of the three supported styles. All three produce identical parameter descriptions for the LLM.

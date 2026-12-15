@@ -9,7 +9,7 @@ argument-hint: "[describe what the agent should do]"
 The user wants to build an agent using the railtracks framework: $ARGUMENTS
 
 ## How railtracks works
-- **Tools** are plain Python functions decorated with `@rt.function_node`. Type hints become the parameter schema; the docstring becomes the description.
+- **Tools** are plain Python functions decorated with `@rt.function_node`. Type hints become the parameter schema; the docstring becomes the description. Return an `rt.llm.Attachment`, or a list of text and attachments, to hand the model an image or file; any other return value is sent as its text.
 - **Agents** are created with `rt.agent_node()`. Its behaviour depends on whether tools or a structured output schema are passed (see below).
 - **Flows** wrap an agent or async function as the entry point and handle execution, config, and context.
 - **`rt.call()`** is used inside async workflows to call agents or nodes directly.
