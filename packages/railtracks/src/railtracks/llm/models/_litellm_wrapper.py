@@ -426,12 +426,15 @@ def _image_attachments(images: Iterable[Any] | None) -> List[Attachment]:
     return attachments
 
 
-def _sniff_audio_mime(data: bytes) -> str:
-    """The audio type named by `data`'s header, or headerless PCM when it names none.
+def _clip_mime(data: bytes, requested_mime: str | None) -> str:
+    """The audio type of a clip whose first bytes are `data`.
 
-    Only an audio type is taken, since PCM samples can happen to match another format's
-    magic bytes (`00 00 01 00` is also the start of an `.ico` file).
+    A requested type names the clip, except `pcm16` or none, where a header in the bytes
+    wins, since some providers send WAV for `pcm16`. Only an audio header counts, since PCM
+    samples can match another format's magic bytes (`00 00 01 00` also starts an `.ico`).
     """
+    if requested_mime not in (None, "audio/pcm"):
+        return requested_mime
     detected = detect_mime(data)
     return detected if detected and detected.startswith("audio/") else "audio/pcm"
 
@@ -469,15 +472,13 @@ def _pcm16_to_wav(pcm: bytes) -> bytes:
 def _audio_attachment(data: bytes, requested_mime: str | None) -> Attachment:
     """Wrap a whole returned clip as one attachment.
 
-    Requested `pcm16` audio becomes WAV, since few players or models read headerless PCM.
-    Audio of no requested type is sniffed, and sniffed PCM stays raw, since its sample
-    rate is unknown.
+    Requested headerless `pcm16` becomes WAV, since few players or models read raw PCM;
+    other headerless audio stays raw, since its sample rate is unknown.
     """
-    if requested_mime == "audio/pcm":
+    mime = _clip_mime(data, requested_mime)
+    if mime == requested_mime == "audio/pcm":
         return Attachment.from_bytes(_pcm16_to_wav(data), mime_type="audio/wav")
-    return Attachment.from_bytes(
-        data, mime_type=requested_mime or _sniff_audio_mime(data)
-    )
+    return Attachment.from_bytes(data, mime_type=mime)
 
 
 def _check_structured_finish(finish_reason: str | None) -> None:
@@ -520,7 +521,7 @@ class _StreamedMedia:
     def __init__(self, audio_mime: str | None, *, keep: bool = True) -> None:
         self._keep = keep
         self._requested_mime = audio_mime
-        self._audio_mime = audio_mime
+        self._audio_mime = audio_mime or "audio/pcm"
         self._audio = bytearray()
         self._images: List[Attachment] = []
         self.spoken = ""
@@ -542,9 +543,8 @@ class _StreamedMedia:
                 items.append(transcript)
             data = _decode_audio(_field(audio, "data"))
             if data:
-                if self._audio_mime is None:
-                    # Sniffed from the first bytes, where a header would be.
-                    self._audio_mime = _sniff_audio_mime(data)
+                if not self._audio:
+                    self._audio_mime = _clip_mime(data, self._requested_mime)
                 self._audio += data
                 items.append(MediaChunk(data=data, mime_type=self._audio_mime))
         for image in _image_attachments(_field(delta, "images")):

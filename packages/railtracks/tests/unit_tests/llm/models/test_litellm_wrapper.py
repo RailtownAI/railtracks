@@ -2493,6 +2493,43 @@ class TestMediaOutput:
         assert int.from_bytes(wav_bytes[40:44], "little") == 2
         assert wav_bytes[44:] == b"\x01\x02"
 
+    def test_a_clip_that_is_already_wav_is_not_wrapped_again(
+        self, mock_litellm_wrapper
+    ):
+        """Gemini TTS sends WAV for `pcm16`; the header names the type on both paths."""
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        wav = _pcm16_to_wav(_PCM_A + _PCM_B)
+        chunks = [
+            _media_chunk(audio={"data": _b64(wav[:30])}),
+            _media_chunk(audio={"data": _b64(wav[30:])}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+        buffered = wrapper._chat_handle_base(_audio_reply(_b64(wav)), MessageInfo())
+
+        assert [item.mime_type for item in items] == ["audio/wav", "audio/wav"]
+        for clip in (final.attachments[0], buffered.attachments[0]):
+            assert (clip.mime_type, clip.data) == ("audio/wav", wav)
+
+    def test_a_requested_format_is_kept_over_its_container_header(
+        self, mock_litellm_wrapper
+    ):
+        """Opus arrives in an Ogg container, and stays labelled as the requested Opus."""
+        wrapper = _audio_wrapper(mock_litellm_wrapper, "opus")
+        ogg = b"OggS\x00\x02" + b"\x00" * 22 + b"OpusHead"
+        chunks = [
+            _media_chunk(audio={"data": _b64(ogg)}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+        buffered = wrapper._chat_handle_base(_audio_reply(_b64(ogg)), MessageInfo())
+
+        assert [item.mime_type for item in items] == ["audio/opus"]
+        for clip in (final.attachments[0], buffered.attachments[0]):
+            assert (clip.mime_type, clip.data) == ("audio/opus", ogg)
+
     def test_audio_without_a_requested_format_is_sniffed(self, mock_litellm_wrapper):
         wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 24
         wrapper = _audio_wrapper(mock_litellm_wrapper, None)
