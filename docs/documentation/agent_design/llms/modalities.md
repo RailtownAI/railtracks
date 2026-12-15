@@ -147,7 +147,7 @@ Some models reply with audio or images, such as OpenAI's audio models or Gemini'
 --8<-- "docs/scripts/multimodal.py:audio_output"
 ```
 
-The reply holds the media as [`Attachment`](#the-attachment-object) parts after its text, so read it with `.attachments`. An audio reply with no text of its own takes the audio's transcript as its text, so `.text` gives what the model said. When the conversation continues, the reply is sent back to the model as its text only, since chat APIs reject audio and images in an assistant turn. To receive the media as it is generated, see [Streaming audio and images](../../../integrations/llms/streaming.md#streaming-audio-and-images).
+The reply holds the media as [`Attachment`](#the-attachment-object) parts after its text, so read it with `.attachments`. An audio reply with no text of its own takes the audio's transcript as its text, so `.text` gives what the model said. When the conversation continues, railtracks sends an assistant turn back as its text only. OpenAI and Anthropic do not accept the model's audio or images there, and Gemini needs a signature on each image that railtracks does not keep yet. To receive the media as it is generated, see [Streaming audio and images](../../../integrations/llms/streaming.md#streaming-audio-and-images).
 
 ---
 

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import mimetypes
 import threading
 import time
+import wave
 from abc import ABC
 from json import JSONDecodeError
 from typing import (
@@ -448,9 +450,34 @@ def _decode_audio(encoded: Any) -> bytes:
         return b""
 
 
-def _audio_attachment(data: bytes, mime_type: str | None) -> Attachment:
-    """Wrap returned audio bytes, sniffing their type when the request named none."""
-    return Attachment.from_bytes(data, mime_type=mime_type or _sniff_audio_mime(data))
+# OpenAI and Gemini send `pcm16` audio as 24 kHz mono 16-bit samples.
+_PCM16_RATE = 24_000
+
+
+def _pcm16_to_wav(pcm: bytes) -> bytes:
+    """Wrap headerless `pcm16` samples in a WAV header, dropping a trailing half sample."""
+    pcm = pcm[: len(pcm) - len(pcm) % 2]
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(_PCM16_RATE)
+        wav.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def _audio_attachment(data: bytes, requested_mime: str | None) -> Attachment:
+    """Wrap a whole returned clip as one attachment.
+
+    Requested `pcm16` audio becomes WAV, since few players or models read headerless PCM.
+    Audio of no requested type is sniffed, and sniffed PCM stays raw, since its sample
+    rate is unknown.
+    """
+    if requested_mime == "audio/pcm":
+        return Attachment.from_bytes(_pcm16_to_wav(data), mime_type="audio/wav")
+    return Attachment.from_bytes(
+        data, mime_type=requested_mime or _sniff_audio_mime(data)
+    )
 
 
 def _check_structured_finish(finish_reason: str | None) -> None:
@@ -492,16 +519,17 @@ class _StreamedMedia:
 
     def __init__(self, audio_mime: str | None, *, keep: bool = True) -> None:
         self._keep = keep
+        self._requested_mime = audio_mime
         self._audio_mime = audio_mime
         self._audio = bytearray()
         self._images: List[Attachment] = []
-        self.transcript = ""
+        self.spoken = ""
 
     def feed(self, delta: Any, *, speak: bool = True) -> List[str | MediaChunk]:
         """Record the media in one stream delta and return what to yield.
 
-        An audio transcript is the reply's text, so it is yielded as `str` chunks, unless
-        `speak` is False because the model already wrote text, which the reply keeps instead.
+        An audio transcript is the reply's text, so it is yielded as `str` chunks and kept in
+        `spoken`, unless `speak` is False because the model already wrote text.
         """
         items: List[str | MediaChunk] = []
         if not self._keep:
@@ -509,8 +537,8 @@ class _StreamedMedia:
         audio = _field(delta, "audio")
         if audio is not None:
             transcript = _field(audio, "transcript") or ""
-            self.transcript += transcript
             if transcript and speak:
+                self.spoken += transcript
                 items.append(transcript)
             data = _decode_audio(_field(audio, "data"))
             if data:
@@ -531,7 +559,7 @@ class _StreamedMedia:
         """The whole turn's media: the audio as one attachment, then the images."""
         audio = bytes(self._audio)
         return [
-            *([_audio_attachment(audio, self._audio_mime)] if audio else []),
+            *([_audio_attachment(audio, self._requested_mime)] if audio else []),
             *self._images,
         ]
 
@@ -981,8 +1009,9 @@ class LiteLLMWrapper(ModelBase, ABC):
         )
 
         _log_incomplete_finish(finish_reason, self._model_name)
+        # The reply's text is exactly what streamed: any transcript spoken before the text.
         r = self._prepare_response(
-            accumulated_content=accumulated_content,
+            accumulated_content=media.spoken + accumulated_content,
             tools=tools,
             output_schema=output_schema,
             message_info=message_info,
@@ -990,7 +1019,6 @@ class LiteLLMWrapper(ModelBase, ABC):
             thinking_blocks=thinking_blocks,
             finish_reason=finish_reason,
             media=media.attachments,
-            transcript=media.transcript,
         )
 
         yield r
@@ -1029,7 +1057,6 @@ class LiteLLMWrapper(ModelBase, ABC):
         thinking_blocks: list[dict] | None = None,
         finish_reason: str | None = None,
         media: Sequence[Attachment] = (),
-        transcript: str = "",
     ) -> Response:
         """
         Build the final `Response` from what a stream accumulated.
@@ -1057,7 +1084,6 @@ class LiteLLMWrapper(ModelBase, ABC):
                     accumulated_content,
                     finish_reason,
                     media=media,
-                    transcript=transcript,
                     calls=tools,
                 )
             )

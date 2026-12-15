@@ -65,5 +65,5 @@ async def main_media():
             print(chunk, end="", flush=True)  # the transcript, as the audio plays
 
     final = stream.result
-    clip = final.attachments[0]  # the whole clip as one audio Attachment
+    clip = final.attachments[0]  # the whole clip as one audio/wav Attachment
 # --8<-- [end: astream_media]

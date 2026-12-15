@@ -1,8 +1,10 @@
 import asyncio
 import base64
 import gc
+import io
 import logging
 import threading
+import wave
 from json import JSONDecodeError
 from typing import get_args
 from unittest.mock import PropertyMock, patch
@@ -39,6 +41,7 @@ from railtracks.llm.message import Message, Modality, Role
 from railtracks.llm.models._litellm_wrapper import (
     LiteLLMWrapper,
     _parameters_to_json_schema,
+    _pcm16_to_wav,
     _retrieve_worker_exception,
     _to_litellm_tool,
     classify_provider_error,
@@ -2261,7 +2264,9 @@ class TestMediaOutput:
         assert [item.modality for item in items[2:]] == ["audio", "audio"]
         assert final.message.content == [
             "Hello",
-            Attachment.from_bytes(_PCM_A + _PCM_B, mime_type="audio/pcm"),
+            Attachment.from_bytes(
+                _pcm16_to_wav(_PCM_A + _PCM_B), mime_type="audio/wav"
+            ),
         ]
         assert final.text == "Hello"
         assert [a.modality for a in final.attachments] == ["audio"]
@@ -2283,6 +2288,23 @@ class TestMediaOutput:
 
         assert items == ["Hello", MediaChunk(_PCM_A, "audio/pcm")]
         assert final.text == "Hello"
+
+    def test_a_transcript_before_written_text_stays_in_the_reply(
+        self, mock_litellm_wrapper
+    ):
+        """The reply's text is exactly what streamed, whichever came first."""
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        chunks = [
+            _media_chunk(audio={"transcript": "spoken "}),
+            _delta_chunk(content="written"),
+            _media_chunk(audio={"transcript": " late"}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+
+        assert items == ["spoken ", "written"]
+        assert final.text == "spoken written"
 
     @pytest.mark.parametrize(
         ("mime_type", "modality"),
@@ -2367,7 +2389,9 @@ class TestMediaOutput:
 
         assert final.message.content == [
             "Hi there",
-            Attachment.from_bytes(_PCM_A + _PCM_B, mime_type="audio/pcm"),
+            Attachment.from_bytes(
+                _pcm16_to_wav(_PCM_A + _PCM_B), mime_type="audio/wav"
+            ),
             Attachment(_PNG_URI),
         ]
         assert chat.message.content == final.message.content
@@ -2439,6 +2463,35 @@ class TestMediaOutput:
         wrapper = _audio_wrapper(mock_litellm_wrapper, audio_format)
 
         assert wrapper._output_audio_mime() == mime_type
+
+    def test_requested_pcm16_clip_is_wrapped_as_wav(self, mock_litellm_wrapper):
+        """Chunks stay raw PCM for players; the whole clip gets a 24 kHz mono WAV header."""
+        wrapper = _audio_wrapper(mock_litellm_wrapper)
+        chunks = [
+            _media_chunk(audio={"data": _b64(_PCM_A + _PCM_B)}),
+            _delta_chunk(finish_reason="stop"),
+        ]
+
+        items, final = _stream_items(wrapper, chunks)
+        buffered = wrapper._chat_handle_base(
+            _audio_reply(_b64(_PCM_A + _PCM_B)), MessageInfo()
+        )
+
+        assert [item.mime_type for item in items] == ["audio/pcm"]
+        for clip in (final.attachments[0], buffered.attachments[0]):
+            assert clip.mime_type == "audio/wav"
+            assert clip.data is not None
+            with wave.open(io.BytesIO(clip.data), "rb") as wav:
+                assert (wav.getnchannels(), wav.getsampwidth()) == (1, 2)
+                assert wav.getframerate() == 24_000
+                assert wav.readframes(wav.getnframes()) == _PCM_A + _PCM_B
+
+    def test_a_trailing_half_sample_is_dropped_from_the_wav(self):
+        wav_bytes = _pcm16_to_wav(b"\x01\x02\x03")
+
+        assert len(wav_bytes) == 46
+        assert int.from_bytes(wav_bytes[40:44], "little") == 2
+        assert wav_bytes[44:] == b"\x01\x02"
 
     def test_audio_without_a_requested_format_is_sniffed(self, mock_litellm_wrapper):
         wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 24
