@@ -86,17 +86,20 @@ def list_session_node_rows(
 
 
 def list_llm_totals_by_node(
-    con: DuckDBPyConnection, session_id: str
+    con: DuckDBPyConnection, session_id: str, node_id: str | None = None
 ) -> list[dict[str, Any]]:
     """LLM and decision cost/token roll-up per node, plus the model info of the
-    final response for that node.
+    final response for that node. ``node_id`` limits it to that one node.
 
     Decision responses carry no ``llm.creation`` link, so their model name and
     provider come from the event itself.
     """
+    node_filter = "" if node_id is None else "AND spatial_parent_node_id = ?"
+    params = (session_id,) if node_id is None else (session_id, node_id)
     sql = f"""
     WITH resp AS (
-      SELECT l.scope_id,
+      SELECT l.event_id,
+             l.scope_id,
              l.spatial_parent_node_id AS node_id,
              l.timestamp,
              l.parent_llm_type_id,
@@ -106,9 +109,10 @@ def list_llm_totals_by_node(
              l.reported_model_name,
              NULL AS provider
       FROM llm l
-      WHERE l.event_type = 'llm.response' AND l.scope_id = ?
+      WHERE l.event_type = 'llm.response' AND l.scope_id = ? {node_filter}
       UNION ALL
-      SELECT d.scope_id,
+      SELECT d.event_id,
+             d.scope_id,
              d.spatial_parent_node_id AS node_id,
              d.timestamp,
              NULL AS parent_llm_type_id,
@@ -118,7 +122,7 @@ def list_llm_totals_by_node(
              COALESCE(d.reported_model_name, d.model_name) AS reported_model_name,
              d.provider
       FROM decision d
-      WHERE d.event_type = 'decision.response' AND d.scope_id = ?
+      WHERE d.event_type = 'decision.response' AND d.scope_id = ? {node_filter}
     ),
     agg AS (
       SELECT node_id,
@@ -126,21 +130,21 @@ def list_llm_totals_by_node(
              SUM(COALESCE(output_tokens, 0))  AS output_tokens,
              SUM(total_cost)                  AS known_cost,
              COUNT(*) FILTER (WHERE total_cost IS NULL)
-                                              AS unpriced_calls,
-             MAX(timestamp)                   AS last_at
+                                              AS unpriced_calls
       FROM resp
       GROUP BY node_id
     ),
     {_LLM_CREATION_JOIN_CTE.lstrip()},
     last_resp AS (
-      SELECT r.scope_id,
-             r.node_id,
-             r.parent_llm_type_id,
-             r.reported_model_name,
-             r.provider
-      FROM resp r
-      JOIN agg USING (node_id)
-      WHERE r.timestamp = agg.last_at
+      SELECT scope_id,
+             node_id,
+             parent_llm_type_id,
+             reported_model_name,
+             provider
+      FROM resp
+      QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY node_id ORDER BY timestamp DESC, event_id DESC
+      ) = 1
     )
     SELECT a.node_id,
            a.input_tokens,
@@ -159,7 +163,7 @@ def list_llm_totals_by_node(
     return _rows(
         con,
         sql,
-        (session_id, session_id),
+        (*params, *params),
         label=f"list_llm_totals_by_node({session_id[:8]})",
     )
 
@@ -280,7 +284,7 @@ def get_agent_io(
     WHERE event_type = 'llm.response'
       AND scope_id = ?
       AND spatial_parent_node_id = ?
-    ORDER BY timestamp DESC
+    ORDER BY timestamp DESC, event_id DESC
     LIMIT 1
     """
     rows = _rows(

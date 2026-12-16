@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 #: miss here would raise, not interpolate.
 _LLM_TRACE_SORT_COLUMNS = {
     LLMTraceSortField.TIMESTAMP: "r.timestamp",
-    LLMTraceSortField.COST: "COALESCE(r.total_cost, 0.0)",
+    LLMTraceSortField.COST: "r.total_cost",
     LLMTraceSortField.TOKENS: "COALESCE(r.input_tokens, 0) + COALESCE(r.output_tokens, 0)",
     LLMTraceSortField.LATENCY: "r.latency",
 }

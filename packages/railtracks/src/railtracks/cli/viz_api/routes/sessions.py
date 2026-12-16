@@ -206,14 +206,8 @@ async def get_node_detail(
     node_type = node_row["node_type"]
     name = node_row["name"] or node_type
 
-    totals = next(
-        (
-            r
-            for r in queries.list_llm_totals_by_node(q.con, session_id)
-            if r["node_id"] == node_id
-        ),
-        _NO_USAGE,
-    )
+    node_totals = queries.list_llm_totals_by_node(q.con, session_id, node_id)
+    totals = node_totals[0] if node_totals else _NO_USAGE
 
     inputs: list[LLMContent] = []
     output: LLMContent | None = None

@@ -1173,6 +1173,13 @@ def test_node_totals_include_decisions_keyed_by_their_node(tmp_path: Path) -> No
     assert totals[_DECISION_NODE]["model_name"] == "jev-1.13.0"
     assert totals[_DECISION_NODE]["model_provider"] == "TypeSafe"
     assert totals[_AGENT_NODE]["total_cost"] == pytest.approx(0.25)
+    for node_id, expected in totals.items():
+        assert queries.list_llm_totals_by_node(
+            query.con, _DECISION_SESSION, node_id
+        ) == [expected]
+    assert (
+        queries.list_llm_totals_by_node(query.con, _DECISION_SESSION, "missing") == []
+    )
 
 
 def test_tool_node_detail_and_graph_show_decision_cost(
@@ -1808,3 +1815,60 @@ def test_unpriced_decisions_count_next_to_priced_llm_calls(
     assert (session["total_cost"], session["unpriced_calls"]) == (0.25, 1)
     assert (decision_node["total_cost"], decision_node["unpriced_calls"]) == (None, 1)
     assert (agent_node["total_cost"], agent_node["unpriced_calls"]) == (0.25, 0)
+
+
+def test_responses_sharing_a_timestamp_give_one_row_per_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tied last responses must not duplicate the node, or the graph and the
+    drawer can each pick a different one."""
+    events = _costed_session_events(_COST_SESSION, [0.05, 0.01])
+    responses = [e for e in events if e["event_type"] == "llm.response"]
+    for response, model in zip(responses, ("model-a", "model-b"), strict=True):
+        response["payload"] = {
+            **response["payload"],  # type: ignore[dict-item]
+            "reported_model_name": model,
+            "output": {"role": "assistant", "content": f"from {model}"},
+        }
+    _write_events(tmp_path, _COST_SESSION, *events)
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+    session_url = f"/api/v2/sessions/{_COST_SESSION}"
+
+    query = queries.get_query(tmp_path)
+    assert query is not None
+    rows = queries.list_llm_totals_by_node(query.con, _COST_SESSION)
+    [graph_node] = client.get(f"{session_url}/graph").json()["nodes"]
+    detail = client.get(f"{session_url}/nodes/{_AGENT_NODE}").json()
+
+    assert len(rows) == 1
+    assert rows[0]["total_cost"] == pytest.approx(0.06)
+    assert graph_node["model_name"] == detail["model_name"] == "model-b"
+    assert detail["output"]["content"] == "from model-b"
+
+
+@pytest.mark.parametrize(
+    ("order", "expected"),
+    [("asc", [0.0, 0.01, 0.05, None]), ("desc", [0.05, 0.01, 0.0, None])],
+)
+def test_unpriced_traces_sort_last_by_cost(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    order: str,
+    expected: list[float | None],
+) -> None:
+    """An unknown cost is not $0.00; the failed call is, and sorts as such."""
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    _write_events(
+        tmp_path,
+        _COST_SESSION,
+        *_costed_session_events(_COST_SESSION, [0.05, None, 0.01], failed_calls=1),
+    )
+
+    page = (
+        TestClient(app)
+        .get("/api/v2/llm-traces", params={"sort_by": "cost", "order": order})
+        .json()
+    )
+
+    assert [row["total_cost"] for row in page["rows"]] == expected
