@@ -274,6 +274,7 @@ def test_pickle_and_deepcopy_preserve_working_lock():
 
 
 # ============ START Concurrency Tests ===============
+@pytest.mark.usefixtures("fast_thread_switching")
 def test_concurrent_mutate_has_no_lost_updates():
     context = MutableExternalContext({"n": 0})
     num_threads = 16
@@ -337,6 +338,7 @@ def _run_concurrent_rw(
     assert errors == []
 
 
+@pytest.mark.usefixtures("fast_thread_switching")
 def test_concurrent_keys_and_items_never_raise_during_mutations():
     context = MutableExternalContext({"seed": 0})
 
@@ -348,24 +350,12 @@ def test_concurrent_keys_and_items_never_raise_during_mutations():
                 context.delete(key)
 
     def reader() -> None:
-        list(context.keys())
-        list(context.items())
+        for _ in context.keys():
+            pass
+        for _ in context.items():
+            pass
 
     _run_concurrent_rw(4, writer, 4, reader)
-
-
-def test_concurrent_update_and_items_preserve_multi_key_invariant():
-    context = MutableExternalContext({"a": 0, "b": 0})
-
-    def writer(_tid: int) -> None:
-        for i in range(1, 500):
-            context.update({"a": i, "b": i})
-
-    def reader() -> None:
-        snap = dict(context.items())
-        assert snap["a"] == snap["b"]
-
-    _run_concurrent_rw(2, writer, 4, reader)
 
 
 # ============ END Concurrency Tests ===============

@@ -1,6 +1,7 @@
 import json
 import os
-from typing import Callable, Type
+import sys
+from typing import Callable, Iterator, Type
 
 import pytest
 import railtracks as rt
@@ -263,3 +264,12 @@ def allow_persistence():
         os.environ["RAILTRACKS_HOME"] = previous_home
     if previous_disable_events is not None:
         os.environ["RAILTRACKS_DISABLE_EVENTS"] = previous_disable_events
+
+
+@pytest.fixture
+def fast_thread_switching() -> Iterator[None]:
+    """Switch threads every microsecond so races surface within a short test."""
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    yield
+    sys.setswitchinterval(old)

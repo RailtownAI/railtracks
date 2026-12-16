@@ -3,11 +3,13 @@ gets emitted."""
 
 import asyncio
 import threading
+import time
 
 import pytest
 import railtracks as rt
 import railtracks.events.context as context_events
 from railtracks.built_nodes.llm.response import StringResponse
+from railtracks.context.central import safe_get_runner_context
 from railtracks.events.context import ContextEventsLevel as Level
 from railtracks.llm import MessageHistory, SystemMessage
 from railtracks.llm.message import AssistantMessage, UserMessage
@@ -487,10 +489,14 @@ async def test_mutate_records_put_event_and_skips_errors():
 
 
 async def test_parallel_sync_tools_mutate_without_lost_updates():
+    def slow_add(n: int) -> int:
+        time.sleep(0.001)
+        return n + 1
+
     @rt.function_node
     def increment(_: int) -> int:
         """Increment a shared context counter on a worker thread."""
-        return rt.context.mutate("count", lambda n: n + 1, default=0)
+        return rt.context.mutate("count", slow_add, default=0)
 
     @rt.function_node
     async def fan_out(total: int) -> int:
@@ -508,6 +514,7 @@ async def test_parallel_sync_tools_mutate_without_lost_updates():
     assert completion.payload["values"]["count"] == total_calls
 
 
+@pytest.mark.usefixtures("fast_thread_switching")
 async def test_prompt_injection_sees_consistent_multi_key_snapshot():
     stop = threading.Event()
     started = threading.Event()
@@ -519,8 +526,6 @@ async def test_prompt_injection_sees_consistent_multi_key_snapshot():
     @rt.function_node
     async def node(history):
         """Inject two paired keys while another thread updates both together."""
-        from railtracks.context.central import safe_get_runner_context
-
         conn_ctx = safe_get_runner_context().external_context
 
         def writer():

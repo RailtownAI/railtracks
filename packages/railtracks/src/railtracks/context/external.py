@@ -5,7 +5,7 @@ import threading
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, ItemsView, KeysView, TypeVar
 
-_MISSING: Any = object()
+_MISSING = object()
 _T = TypeVar("_T")
 
 
@@ -103,14 +103,12 @@ class MutableExternalContext(ExternalContext):
         Gets the value of the provided key from the context. If the key does not exist, it will return the default
         value if provided (and not None), otherwise it will raise a KeyError.
         """
-        with self._lock:
-            try:
-                result = self._context_var_store[key]
-                return result
-            except KeyError:
-                if default is not None:
-                    return default
-                raise
+        try:
+            return self._context_var_store[key]
+        except KeyError:
+            if default is not None:
+                return default
+            raise
 
     def put(
         self,
