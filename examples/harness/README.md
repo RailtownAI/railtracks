@@ -6,6 +6,7 @@ For the concepts behind them, see the [Agent Harness docs](../../docs/documentat
 
 - `minimal_harness.py` -> read-only tools pointed at this repository. Because nothing can mutate state, the only controls it needs are a model call budget (`MaxCalls` as `model_middleware`) and a deadline (`Timeout`). Start here.
 - `coding_harness.py` -> file writes and shell commands, each behind `pre_verifier`. Adds path confinement on `write_file`, an executable allowlist on `run_shell`, and operator approval on every mutating call, plus a `ToDoToolSet` plan and `KeyValueMemoryToolSet` facts. This is the shape a coding agent takes.
+- `kaomoji_files.py` -> playful demo of `FileToolSet`: points an agent at a scratch directory of sample notes and has it read every file and append a kaomoji matching each file's mood.
 
 > **`run_shell` is not a sandbox.** It sets `cwd` to the workspace, but an interpreter on the allowlist (`python`, or `pytest` running test files the agent just wrote) can reach the rest of the disk. The approval prompt is the real control there, which is why the example asks before every shell call.
 
