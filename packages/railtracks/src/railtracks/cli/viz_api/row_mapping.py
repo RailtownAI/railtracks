@@ -87,6 +87,7 @@ def _row_to_summary(
         total_cost=float(row["total_cost"]) if row["total_cost"] is not None else None,
         input_tokens=int(row["input_tokens"] or 0),
         output_tokens=int(row["output_tokens"] or 0),
+        unpriced_calls=int(row["unpriced_calls"] or 0),
         node_count=int(row["node_count"] or 0),
         middleware=middleware or [],
     )

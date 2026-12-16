@@ -332,8 +332,11 @@ class SessionSummary(BaseModel):
     #: ``session.completed.duration_seconds`` when completed, else ``end_time - start_time``.
     duration: float | None = None
     status: SessionStatus
-    #: None when every LLM call in the session had an unresolvable pricing entry.
+    #: Sum of the known costs; None when nothing could be priced. A lower bound
+    #: whenever ``unpriced_calls`` is above zero.
     total_cost: float | None = None
+    #: LLM and decision responses with no known cost. Failed calls are not counted.
+    unpriced_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     node_count: int = 0
@@ -425,8 +428,11 @@ class NodeDetail(BaseModel):
     tool_output: Any = None
     model_name: str | None = None
     model_provider: str | None = None
-    #: None when the node's LLM calls all had an unresolvable pricing entry.
+    #: Sum of the known costs; None when nothing could be priced. A lower bound
+    #: whenever ``unpriced_calls`` is above zero.
     total_cost: float | None = None
+    #: LLM and decision responses with no known cost. Failed calls are not counted.
+    unpriced_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     guardrails: list[Guardrail] = Field(default_factory=list)
@@ -447,8 +453,11 @@ class GraphNode(BaseModel):
     time: float | None = None
     model_name: str | None = None
     model_provider: str | None = None
-    #: None when the node's LLM calls all had an unresolvable pricing entry.
+    #: Sum of the known costs; None when nothing could be priced. A lower bound
+    #: whenever ``unpriced_calls`` is above zero.
     total_cost: float | None = None
+    #: LLM and decision responses with no known cost. Failed calls are not counted.
+    unpriced_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     latency_seconds: float | None = None
@@ -565,7 +574,11 @@ class SessionStats(BaseModel):
     running: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    total_cost: float = 0.0
+    #: Sum of the known costs; None when nothing could be priced. A lower bound
+    #: whenever ``unpriced_calls`` is above zero.
+    total_cost: float | None = 0.0
+    #: LLM and decision responses with no known cost. Failed calls are not counted.
+    unpriced_calls: int = 0
 
 
 class SessionFilterOptions(BaseModel):
@@ -598,7 +611,11 @@ class LLMTraceStats(BaseModel):
     failed_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    total_cost: float = 0.0
+    #: Sum of the known costs; None when nothing could be priced. A lower bound
+    #: whenever ``unpriced_calls`` is above zero.
+    total_cost: float | None = 0.0
+    #: LLM responses with no known cost. Failed calls are not counted.
+    unpriced_calls: int = 0
     #: Null when nothing matching reported a latency.
     avg_latency_seconds: float | None = None
     max_latency_seconds: float | None = None

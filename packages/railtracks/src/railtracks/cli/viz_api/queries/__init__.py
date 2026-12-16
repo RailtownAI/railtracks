@@ -29,8 +29,7 @@ from .middleware import (
     list_middleware_rows,
 )
 from .nodes import (
-    get_agent_llm_details,
-    get_decision_details,
+    get_agent_io,
     get_node_row,
     get_tool_io,
     list_decision_calls,
@@ -52,8 +51,7 @@ __all__ = [
     "count_llm_trace_rows",
     "count_middleware_rows",
     "count_session_rows",
-    "get_agent_llm_details",
-    "get_decision_details",
+    "get_agent_io",
     "get_event_stats",
     "get_llm_trace_stats",
     "get_middleware_stats",
