@@ -22,7 +22,7 @@ from railtracks.exceptions.errors import LLMError
 from railtracks.llm.history import MessageHistory
 from railtracks.llm.message import AssistantMessage, Message, Role, UserMessage
 from railtracks.llm.providers import ModelProvider
-from railtracks.llm.response import MessageInfo, Response
+from railtracks.llm.response import MediaChunk, MessageInfo, Response
 from railtracks.llm.tools.tool import Tool
 from railtracks.prebuilt.middleware.max_calls import MaxCalls, MaxCallsExceededError
 from railtracks.utils.config import ExecutorConfig
@@ -277,6 +277,38 @@ async def test_drain_to_queue_forwards_chunks_in_order_and_returns_response():
     forwarded = [queue.get_nowait() for _ in range(3)]
     assert forwarded == [("chunk", "a"), ("chunk", "b"), ("chunk", "c")]
     assert queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_drain_to_queue_forwards_media_chunks_between_text():
+    response = _make_response("ab")
+    audio = MediaChunk(b"\x01\x00", "audio/pcm")
+
+    async def model_stream():
+        yield "a"
+        yield audio
+        yield "b"
+        yield response
+
+    queue: asyncio.Queue = asyncio.Queue()
+    result = await _drain_to_queue(model_stream(), queue)
+
+    assert result is response
+    forwarded = [queue.get_nowait() for _ in range(3)]
+    assert forwarded == [("chunk", "a"), ("chunk", audio), ("chunk", "b")]
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_drain_to_queue_rejects_an_item_of_another_type():
+    async def model_stream():
+        yield "a"
+        yield {"not": "a chunk"}
+        yield _make_response("a")
+
+    queue: asyncio.Queue = asyncio.Queue()
+    with pytest.raises(LLMError, match="yielded a dict"):
+        await _drain_to_queue(model_stream(), queue)
 
 
 @pytest.mark.asyncio
