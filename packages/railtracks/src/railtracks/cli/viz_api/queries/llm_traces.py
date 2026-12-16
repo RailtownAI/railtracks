@@ -20,6 +20,7 @@ from ._common import (
     _order_clause,
     _parse_json,
     _rows,
+    _total_cost_sql,
     _window_predicates,
 )
 
@@ -325,6 +326,8 @@ def get_llm_trace_stats(
     where_clause, params = _llm_trace_filters(
         session_id, node_id, flow_names, node_names, model_names, statuses, since, until
     )
+    # a failed call costs 0.0, so only a response can be unpriced
+    unpriced_calls = "COUNT(*) FILTER (WHERE r.total_cost IS NULL)"
     sql = f"""
     WITH {_llm_calls_cte(with_payload=False)}
     {_LLM_TRACE_JOIN_CTES}
@@ -333,7 +336,9 @@ def get_llm_trace_stats(
                                                           AS failed_calls,
            COALESCE(SUM(r.input_tokens), 0)               AS input_tokens,
            COALESCE(SUM(r.output_tokens), 0)              AS output_tokens,
-           COALESCE(SUM(r.total_cost), 0.0)               AS total_cost,
+           {_total_cost_sql("SUM(r.total_cost)", unpriced_calls)}
+                                                          AS total_cost,
+           {unpriced_calls}                               AS unpriced_calls,
            AVG(r.latency)                                 AS avg_latency_seconds,
            MAX(r.latency)                                 AS max_latency_seconds
     FROM llm_calls r

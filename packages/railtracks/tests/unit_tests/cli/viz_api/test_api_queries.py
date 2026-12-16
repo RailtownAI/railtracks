@@ -1175,26 +1175,6 @@ def test_node_totals_include_decisions_keyed_by_their_node(tmp_path: Path) -> No
     assert totals[_AGENT_NODE]["total_cost"] == pytest.approx(0.25)
 
 
-def test_get_decision_details(tmp_path: Path) -> None:
-    _write_events(
-        tmp_path, _DECISION_SESSION, *_decision_session_events(_DECISION_SESSION)
-    )
-    query = queries.get_query(tmp_path)
-    assert query is not None
-
-    details = queries.get_decision_details(query.con, _DECISION_SESSION, _DECISION_NODE)
-    missing = queries.get_decision_details(query.con, _DECISION_SESSION, "other-node")
-
-    assert details == {
-        "model_name": "jev-1.13.0",
-        "provider": "TypeSafe",
-        "input_tokens": 296,
-        "output_tokens": 20,
-        "total_cost": pytest.approx(0.5),
-    }
-    assert missing is None
-
-
 def test_tool_node_detail_and_graph_show_decision_cost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1699,3 +1679,132 @@ def test_entry_point_blocked_before_it_ran_is_still_flagged(
     )
     [graph_node] = graph["nodes"]
     assert (graph_node["id"], graph_node["is_entry_point"]) == ("guarded", True)
+
+
+_COST_SESSION = "33333333-3333-4333-8333-333333333333"
+_IDLE_SESSION = "44444444-4444-4444-8444-444444444444"
+
+
+def _costed_session_events(
+    session_id: str, costs: list[float | None], *, failed_calls: int = 0
+) -> list[dict[str, object]]:
+    """A session whose one Agent node got a response per entry in ``costs``."""
+    template = _llm_session_events(session_id, _AGENT_NODE, "llm", total_cost=None)
+    events = [e for e in template if e["event_type"] != "llm.response"]
+    for i, cost in enumerate(costs):
+        [response] = [
+            e
+            for e in _llm_session_events(session_id, _AGENT_NODE, "llm", cost)
+            if e["event_type"] == "llm.response"
+        ]
+        events.append({**response, "event_id": f"response-{session_id}-{i}"})
+    for i in range(failed_calls):
+        [failure] = [
+            e
+            for e in _llm_failure_session_events(session_id, _AGENT_NODE, "llm")
+            if e["event_type"] == "llm.failure"
+        ]
+        events.append({**failure, "event_id": f"failure-{session_id}-{i}"})
+    return events
+
+
+@pytest.mark.parametrize(
+    ("costs", "failed_calls", "total_cost", "unpriced_calls"),
+    [
+        pytest.param([0.05, 0.01], 0, 0.06, 0, id="all-priced"),
+        pytest.param([0.05, None], 0, 0.05, 1, id="partly-priced"),
+        pytest.param([None, None], 0, None, 2, id="none-priced"),
+        pytest.param([0.0], 0, 0.0, 0, id="free"),
+        pytest.param([0.0, None], 0, None, 1, id="free-and-unpriced"),
+        pytest.param([0.05], 1, 0.05, 0, id="priced-and-failed"),
+        pytest.param([None], 1, None, 1, id="unpriced-and-failed"),
+        pytest.param([], 1, 0.0, 0, id="only-failed"),
+        pytest.param([], 0, 0.0, 0, id="no-calls"),
+    ],
+)
+def test_every_summed_cost_reports_its_unpriced_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    costs: list[float | None],
+    failed_calls: int,
+    total_cost: float | None,
+    unpriced_calls: int,
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    _write_events(
+        tmp_path,
+        _COST_SESSION,
+        *_costed_session_events(_COST_SESSION, costs, failed_calls=failed_calls),
+    )
+    client = TestClient(app)
+    session_url = f"/api/v2/sessions/{_COST_SESSION}"
+
+    payloads = {
+        "session row": client.get("/api/v2/sessions").json()["rows"][0],
+        "session detail": client.get(session_url).json(),
+        "graph node": client.get(f"{session_url}/graph").json()["nodes"][0],
+        "node detail": client.get(f"{session_url}/nodes/{_AGENT_NODE}").json(),
+        "session stats": client.get("/api/v2/sessions/stats").json(),
+        "trace stats": client.get("/api/v2/llm-traces/stats").json(),
+    }
+
+    expected = (
+        None if total_cost is None else pytest.approx(total_cost),
+        unpriced_calls,
+    )
+    assert {
+        name: (body["total_cost"], body["unpriced_calls"])
+        for name, body in payloads.items()
+    } == dict.fromkeys(payloads, expected)
+
+
+def test_session_stats_stay_null_next_to_a_session_with_no_calls(
+    tmp_path: Path,
+) -> None:
+    """The idle session's 0.0 must not turn an unknown total into $0.00."""
+    for session_id, costs in ((_COST_SESSION, [None]), (_IDLE_SESSION, [])):
+        _write_events(tmp_path, session_id, *_costed_session_events(session_id, costs))
+    query = queries.get_query(tmp_path)
+    assert query is not None
+
+    stats = queries.get_session_stats(query.con)
+
+    assert stats["total_runs"] == 2
+    assert stats["total_cost"] is None
+    assert stats["unpriced_calls"] == 1
+
+
+def test_stats_are_zero_when_no_session_matches(tmp_path: Path) -> None:
+    _write_events(
+        tmp_path, _COST_SESSION, *_costed_session_events(_COST_SESSION, [0.05])
+    )
+    query = queries.get_query(tmp_path)
+    assert query is not None
+
+    for stats in (
+        queries.get_session_stats(query.con, flow_names=["missing"]),
+        queries.get_llm_trace_stats(query.con, flow_names=["missing"]),
+    ):
+        assert stats["total_cost"] == 0.0
+        assert stats["unpriced_calls"] == 0
+
+
+def test_unpriced_decisions_count_next_to_priced_llm_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = _decision_session_events(_DECISION_SESSION, with_llm=True)
+    for event in events:
+        if event["event_type"] == "decision.response":
+            event["payload"]["total_cost"] = None  # type: ignore[index]
+    _write_events(tmp_path, _DECISION_SESSION, *events)
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+    session_url = f"/api/v2/sessions/{_DECISION_SESSION}"
+
+    session = client.get(session_url).json()
+    decision_node = client.get(f"{session_url}/nodes/{_DECISION_NODE}").json()
+    agent_node = client.get(f"{session_url}/nodes/{_AGENT_NODE}").json()
+
+    assert (session["total_cost"], session["unpriced_calls"]) == (0.25, 1)
+    assert (decision_node["total_cost"], decision_node["unpriced_calls"]) == (None, 1)
+    assert (agent_node["total_cost"], agent_node["unpriced_calls"]) == (0.25, 0)

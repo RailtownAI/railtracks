@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ._common import _LLM_CREATION_JOIN_CTE, _parse_json, _rows
+from ._common import _LLM_CREATION_JOIN_CTE, _parse_json, _rows, _total_cost_sql
 
 if TYPE_CHECKING:
     from duckdb import DuckDBPyConnection
@@ -124,7 +124,9 @@ def list_llm_totals_by_node(
       SELECT node_id,
              SUM(COALESCE(input_tokens, 0))   AS input_tokens,
              SUM(COALESCE(output_tokens, 0))  AS output_tokens,
-             SUM(total_cost)                  AS total_cost,
+             SUM(total_cost)                  AS known_cost,
+             COUNT(*) FILTER (WHERE total_cost IS NULL)
+                                              AS unpriced_calls,
              MAX(timestamp)                   AS last_at
       FROM resp
       GROUP BY node_id
@@ -143,7 +145,9 @@ def list_llm_totals_by_node(
     SELECT a.node_id,
            a.input_tokens,
            a.output_tokens,
-           a.total_cost,
+           {_total_cost_sql("a.known_cost", "a.unpriced_calls")}
+                                                           AS total_cost,
+           a.unpriced_calls,
            COALESCE(lr.reported_model_name, cr.model_name) AS model_name,
            COALESCE(lr.provider, CAST(cr.model_provider AS VARCHAR))
                                                            AS model_provider
@@ -158,54 +162,6 @@ def list_llm_totals_by_node(
         (session_id, session_id),
         label=f"list_llm_totals_by_node({session_id[:8]})",
     )
-
-
-def get_decision_details(
-    con: DuckDBPyConnection, session_id: str, node_id: str
-) -> dict[str, Any] | None:
-    """For a node that made decision requests, the model of the last one plus
-    input-token and cost totals across all of them; None if it made none.
-
-    Latency is left out on purpose: decisions run inside the node, so their
-    latency is already part of the node's duration.
-    """
-    sql = """
-    WITH resp AS (
-      SELECT d.timestamp,
-             COALESCE(d.reported_model_name, d.model_name) AS model_name,
-             d.provider,
-             d.input_tokens,
-             d.output_tokens,
-             d.total_cost
-      FROM decision d
-      WHERE d.event_type = 'decision.response'
-        AND d.scope_id = ?
-        AND d.spatial_parent_node_id = ?
-    )
-    SELECT ARG_MAX(model_name, timestamp)    AS model_name,
-           ARG_MAX(provider, timestamp)      AS provider,
-           SUM(COALESCE(input_tokens, 0))    AS input_tokens,
-           SUM(COALESCE(output_tokens, 0))   AS output_tokens,
-           SUM(total_cost)                   AS total_cost,
-           COUNT(*)                          AS decisions
-    FROM resp
-    """
-    rows = _rows(
-        con,
-        sql,
-        (session_id, node_id),
-        label=f"get_decision_details({node_id[:8]})",
-    )
-    if not rows or not rows[0]["decisions"]:
-        return None
-    row = rows[0]
-    return {
-        "model_name": row["model_name"],
-        "provider": row["provider"],
-        "input_tokens": row["input_tokens"],
-        "output_tokens": row["output_tokens"],
-        "total_cost": row["total_cost"],
-    }
 
 
 def list_decision_node_ids(con: DuckDBPyConnection, session_id: str) -> set[str]:
@@ -312,80 +268,33 @@ def get_node_row(
     return rows[0] if rows else None
 
 
-def get_agent_llm_details(
+def get_agent_io(
     con: DuckDBPyConnection, session_id: str, node_id: str
-) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    """For an Agent node, return (final_response_row_or_none, totals_dict).
-
-    The final row carries ``message_input`` and ``output`` for the details
-    panel. Totals sum tokens/cost across every LLM response emitted from the
-    node's scope.
-    """
-    sql = f"""
-    WITH resp AS (
-      SELECT scope_id,
-             timestamp,
-             parent_llm_type_id,
-             message_input,
-             output,
-             input_tokens,
-             output_tokens,
-             total_cost,
-             reported_model_name
-      FROM llm
-      WHERE event_type = 'llm.response'
-        AND scope_id = ?
-        AND spatial_parent_node_id = ?
-    ),
-    totals AS (
-      SELECT SUM(COALESCE(input_tokens, 0))   AS input_tokens,
-             SUM(COALESCE(output_tokens, 0))  AS output_tokens,
-             SUM(total_cost)                  AS total_cost
-      FROM resp
-    ),
-    {_LLM_CREATION_JOIN_CTE.lstrip()}
-    SELECT r.timestamp,
-           CAST(r.message_input AS VARCHAR)    AS message_input_json,
-           CAST(r.output AS VARCHAR)           AS output_json,
-           COALESCE(r.reported_model_name, cr.model_name) AS model_name,
-           CAST(cr.model_provider AS VARCHAR)  AS model_provider,
-           t.input_tokens,
-           t.output_tokens,
-           t.total_cost
-    FROM resp r
-    CROSS JOIN totals t
-    LEFT JOIN creations cr
-      ON cr.scope_id = r.scope_id AND cr.llm_id = r.parent_llm_type_id
-    ORDER BY r.timestamp DESC
+) -> dict[str, Any] | None:
+    """For an Agent node, the ``message_input`` and ``output`` of its final LLM
+    response; None if it never got one."""
+    sql = """
+    SELECT CAST(message_input AS VARCHAR)      AS message_input_json,
+           CAST(output AS VARCHAR)             AS output_json
+    FROM llm
+    WHERE event_type = 'llm.response'
+      AND scope_id = ?
+      AND spatial_parent_node_id = ?
+    ORDER BY timestamp DESC
     LIMIT 1
     """
     rows = _rows(
         con,
         sql,
         (session_id, node_id),
-        label=f"get_agent_llm_details({node_id[:8]})",
+        label=f"get_agent_io({node_id[:8]})",
     )
     if not rows:
-        totals = _rows(
-            con,
-            """
-            SELECT 0 AS input_tokens, 0 AS output_tokens, 0.0 AS total_cost
-            """,
-        )[0]
-        return None, totals
-    row = rows[0]
-    totals = {
-        "input_tokens": row["input_tokens"],
-        "output_tokens": row["output_tokens"],
-        "total_cost": row["total_cost"],
+        return None
+    return {
+        "message_input": _parse_json(rows[0]["message_input_json"]),
+        "output": _parse_json(rows[0]["output_json"]),
     }
-    final = {
-        "message_input": _parse_json(row["message_input_json"]),
-        "output": _parse_json(row["output_json"]),
-        "model_name": row["model_name"],
-        "model_provider": row["model_provider"],
-    }
-    return final, totals
 
 
 def get_tool_io(
