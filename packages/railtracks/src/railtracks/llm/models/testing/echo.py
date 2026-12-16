@@ -11,7 +11,7 @@ from ...history import MessageHistory
 from ...message import AssistantMessage
 from ...model import ModelBase
 from ...providers import ModelProvider
-from ...response import MessageInfo, Response
+from ...response import MessageInfo, Response, StreamItem
 from ...tools import Tool
 
 _ECHO_LINE = "This is an echo of the test model."
@@ -181,7 +181,7 @@ class EchoLLM(ModelBase):
 
     async def _astream_chat(
         self, messages: MessageHistory
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         """Stream the echoed history over five seconds.
 
         The text `_chat` returns is split into five slices and one is yielded
@@ -195,7 +195,7 @@ class EchoLLM(ModelBase):
             messages: The conversation the caller sent.
 
         Yields:
-            str | Response: Five text slices, then the `Response` `_chat` returns.
+            StreamItem: Five text slices, then the `Response` `_chat` returns.
         """
         response = self._echo(messages)
         for chunk in _split_evenly(response.text, _STREAM_CHUNKS):
@@ -205,7 +205,7 @@ class EchoLLM(ModelBase):
 
     async def _astream_chat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         """Stream the echoed history and do not request a tool call.
 
         Args:
@@ -213,7 +213,7 @@ class EchoLLM(ModelBase):
             tools: Tools offered to the model. None of them is requested.
 
         Yields:
-            str | Response: The same slices and final `Response` `_astream_chat` yields.
+            StreamItem: The same slices and final `Response` `_astream_chat` yields.
         """
         async for item in self._astream_chat(messages):
             yield item

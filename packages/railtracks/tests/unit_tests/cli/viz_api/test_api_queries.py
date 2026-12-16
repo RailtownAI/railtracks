@@ -1548,7 +1548,8 @@ def test_node_blocked_by_its_own_middleware_nests_under_its_caller_as_failed(
     client = TestClient(app)
 
     tree = client.get(f"/api/v2/sessions/{_BLOCKED_SESSION}").json()["tree"]
-    edges = client.get(f"/api/v2/sessions/{_BLOCKED_SESSION}/graph").json()["edges"]
+    graph = client.get(f"/api/v2/sessions/{_BLOCKED_SESSION}/graph").json()
+    edges = graph["edges"]
 
     [orchestrator] = tree
     [worker] = orchestrator["children"]
@@ -1568,3 +1569,133 @@ def test_node_blocked_by_its_own_middleware_nests_under_its_caller_as_failed(
         "worker": "orchestrator",
         "judge": "worker",
     }
+    # worker's parent comes from its destruction alone, and still is not null.
+    entry_flags = {"orchestrator": True, "worker": False, "judge": False}
+    assert {n["node_id"]: n["is_entry_point"] for n in _flatten(tree)} == entry_flags
+    assert {n["id"]: n["is_entry_point"] for n in graph["nodes"]} == entry_flags
+
+
+_ENTRY_SESSION = "44444444-5555-6666-7777-888888888888"
+
+
+@pytest.mark.parametrize("entry_type", ["Tool", "Agent"])
+def test_tree_and_graph_flag_the_same_entry_point(
+    entry_type: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the entry point is flagged, whether a function node or an agent. A
+    tree root is not one when its parent is a node the tree drops, nor when
+    only its creation is recorded so far."""
+
+    def creation(node_id: str, node_type: str) -> dict[str, object]:
+        return _event(
+            f"node.creation-{node_id}",
+            "node.creation",
+            _ENTRY_SESSION,
+            {"node_id": node_id, "name": node_id, "node_type": node_type},
+        )
+
+    def invocation(node_id: str, parent: str | None) -> dict[str, object]:
+        return _event(
+            f"node.invocation-{node_id}",
+            "node.invocation",
+            _ENTRY_SESSION,
+            {
+                "parent_type": "node",
+                "parent_node_id": node_id,
+                "spatial_parent_type": "node",
+                "spatial_parent_node_id": parent,
+            },
+        )
+
+    _write_events(
+        tmp_path,
+        _ENTRY_SESSION,
+        _event(
+            "session.started",
+            "session.started",
+            _ENTRY_SESSION,
+            {"session_id": _ENTRY_SESSION},
+        ),
+        creation("entry", entry_type),
+        creation("helper", "Agent"),
+        creation("router", "Other"),
+        creation("routed", "Tool"),
+        creation("not_started", "Tool"),
+        invocation("entry", None),
+        invocation("helper", "entry"),
+        invocation("router", "entry"),
+        invocation("routed", "router"),
+    )
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+
+    tree = client.get(f"/api/v2/sessions/{_ENTRY_SESSION}").json()["tree"]
+    graph = client.get(f"/api/v2/sessions/{_ENTRY_SESSION}/graph").json()
+
+    # routed and not_started are tree roots too, for the reasons above.
+    assert sorted(n["node_id"] for n in tree) == ["entry", "not_started", "routed"]
+    tree_flags = {n["node_id"]: n["is_entry_point"] for n in _flatten(tree)}
+    assert tree_flags == {
+        "entry": True,
+        "helper": False,
+        "routed": False,
+        "not_started": False,
+    }
+    graph_flags = {n["id"]: n["is_entry_point"] for n in graph["nodes"]}
+    assert graph_flags == {**tree_flags, "router": False}
+    # not_started's edge has a null source too, but no caller was recorded.
+    root_edges = {e["target"] for e in graph["edges"] if e["source"] is None}
+    assert root_edges == {"entry", "not_started"}
+
+
+_BLOCKED_ENTRY_SESSION = "55555555-6666-7777-8888-999999999999"
+
+
+def test_entry_point_blocked_before_it_ran_is_still_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``@wrap_node`` guard on the entry point raises before it runs, so no
+    ``node.invocation`` is emitted and only its ``node.destruction`` records the
+    null parent."""
+    _write_events(
+        tmp_path,
+        _BLOCKED_ENTRY_SESSION,
+        _event(
+            "session.started",
+            "session.started",
+            _BLOCKED_ENTRY_SESSION,
+            {"session_id": _BLOCKED_ENTRY_SESSION},
+        ),
+        _event(
+            "node.creation-guarded",
+            "node.creation",
+            _BLOCKED_ENTRY_SESSION,
+            {"node_id": "guarded", "name": "guarded", "node_type": "Agent"},
+        ),
+        _event(
+            "node.destruction-guarded",
+            "node.destruction",
+            _BLOCKED_ENTRY_SESSION,
+            {
+                "parent_type": "node",
+                "parent_node_id": "guarded",
+                "spatial_parent_type": "node",
+                "spatial_parent_node_id": None,
+                "status": "failure",
+            },
+        ),
+    )
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+
+    tree = client.get(f"/api/v2/sessions/{_BLOCKED_ENTRY_SESSION}").json()["tree"]
+    graph = client.get(f"/api/v2/sessions/{_BLOCKED_ENTRY_SESSION}/graph").json()
+
+    [guarded] = tree
+    assert (guarded["node_id"], guarded["failed"], guarded["is_entry_point"]) == (
+        "guarded",
+        True,
+        True,
+    )
+    [graph_node] = graph["nodes"]
+    assert (graph_node["id"], graph_node["is_entry_point"]) == ("guarded", True)

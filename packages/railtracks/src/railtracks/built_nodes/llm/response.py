@@ -1,10 +1,17 @@
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Sequence, TypeVar
 
 from pydantic import BaseModel
 
-from railtracks.llm import MessageHistory, ToolCall, ToolResponse
-from railtracks.llm.content import Content
-from railtracks.llm.message import Role, warn_content_read
+from railtracks.llm import MessageHistory, ToolCall, ToolMessage
+from railtracks.llm.message import (
+    Attachment,
+    Content,
+    Role,
+    UserPart,
+    content_attachments,
+    content_text,
+    encode_content,
+)
 
 _T = TypeVar("_T", bound=Content)
 
@@ -28,65 +35,69 @@ class LLMResponse(Generic[_T]):
         *,
         finish_reason: str | None = None,
     ):
-        self._content = content
+        self.content = content
         self.message_history = message_history
         self.finish_reason = finish_reason
 
     @property
-    def content(self) -> _T:
-        """The final reply: its text, or your model for an `output_schema` agent.
-
-        Reading text content from user code emits a `FutureWarning`, since it becomes a
-        list of parts in railtracks 1.9.0. Read `.text` instead.
-        """
-        warn_content_read(type(self).__name__, self._content, ".text")
-        return self._content
-
-    @content.setter
-    def content(self, value: _T) -> None:
-        self._content = value
-
-    @property
     def text(self) -> str:
-        """The text of the final reply.
+        """The text of the response: its text parts joined with newlines.
 
         Raises:
             TypeError: If the response holds structured output; read `structured` instead.
         """
-        if isinstance(self._content, BaseModel):
+        if isinstance(self.content, BaseModel):
             raise TypeError(
-                f"This response holds structured output ({type(self._content).__name__}), "
+                f"This response holds structured output ({type(self.content).__name__}), "
                 "not text. Read `.structured` instead."
             )
-        return str(self._content)
+        return content_text(self.content)
+
+    @property
+    def attachments(self) -> list[Attachment]:
+        """The attachments in the response, in order."""
+        return content_attachments(self.content)
 
     def __repr__(self):
         return f"LLMResponse({self.content})"
 
     def encode(self) -> dict[str, Any]:
         return {
-            "content": self.content,
+            "content": encode_content(self.content),
             "message_history": self.message_history,
         }
 
     def __str__(self):
         # The content is what consumers (notably a parent agent reading this node's
         # output as a tool result) care about, so it must not carry the class wrapper.
+        if isinstance(self.content, list):
+            return content_text(self.content)
         return str(self.content)
 
     @property
-    def tool_invocations(self) -> list[tuple[ToolCall, ToolResponse]]:
-        """Returns the text content of the response."""
-        self._tool_invocations = []
+    def tool_invocations(self) -> list[tuple[ToolCall, ToolMessage]]:
+        """Each tool call in the history paired with the `ToolMessage` that answered it, in order.
 
-        for idx, msg in enumerate(self.message_history):
-            if msg.role == Role.assistant and isinstance(msg.content, list):
-                for tr_idx, tc in enumerate(msg.content):
-                    self._tool_invocations.append(
-                        (tc, self.message_history[idx + tr_idx + 1].content)
-                    )
-
-        return self._tool_invocations
+        A call is paired only with the tool messages that directly follow its turn, so a
+        call id reused in a later turn is answered by that turn's result. Calls that
+        share an id within one turn take that id's results in order.
+        """
+        history = list(self.message_history)
+        pairs: list[tuple[ToolCall, ToolMessage]] = []
+        for index, message in enumerate(history):
+            calls = message.tool_calls if message.role == Role.assistant else []
+            if not calls:
+                continue
+            answers: dict[str, list[ToolMessage]] = {}
+            for later in history[index + 1 :]:
+                if not isinstance(later, ToolMessage):
+                    break
+                answers.setdefault(later.tool_call_id, []).append(later)
+            for call in calls:
+                queue = answers.get(call.identifier)
+                if queue:
+                    pairs.append((call, queue.pop(0)))
+        return pairs
 
 
 _TStructured = TypeVar("_TStructured", bound=BaseModel)
@@ -121,12 +132,14 @@ class StructuredResponse(LLMResponse[_TStructured]):
             raise TypeError("Unexpected content type")
 
 
-class StringResponse(LLMResponse[str]):
+class StringResponse(LLMResponse[list[UserPart]]):
     """
-    A specialized response object for string outputs from LLMs.
+    A response object for text outputs from LLMs.
+
+    `content` is the reply as a list of text and attachments; read `text` for the text.
 
     Args:
-        content: The string content of the response.
+        content: The reply: a `str`, or a list of text and attachments.
         message_history: The history of messages exchanged during the interaction.
         finish_reason: Why the model stopped on its final turn, normalized by litellm to
             OpenAI's values.
@@ -134,9 +147,10 @@ class StringResponse(LLMResponse[str]):
 
     def __init__(
         self,
-        content: str,
+        content: str | Sequence[UserPart],
         message_history: MessageHistory,
         *,
         finish_reason: str | None = None,
     ):
-        super().__init__(content, message_history, finish_reason=finish_reason)
+        parts: list[UserPart] = [content] if isinstance(content, str) else list(content)
+        super().__init__(parts, message_history, finish_reason=finish_reason)
