@@ -424,9 +424,10 @@ class TestToolInferredParameterTypes:
             Tool.from_function(function)
 
     @pytest.mark.parametrize("kind", ["plain", "optional", "list", "nested"])
-    def test_enum_annotation_suggests_literal(self, kind):
+    def test_enum_annotations_include_values(self, kind):
         class Color(str, Enum):
             RED = "red"
+            BLUE = "blue"
 
         def function(value):
             return value
@@ -437,11 +438,21 @@ class TestToolInferredParameterTypes:
             "list": list[Color],
             "nested": list[Color] | None,
         }[kind]
-        with pytest.raises(ToolCreationError, match=r"Literal\["):
-            Tool.from_function(function)
+        schema = Tool.from_function(function).parameters[0].to_json_schema()
+        if kind in ("optional", "nested"):
+            schema = schema["anyOf"][0]
+        if kind in ("list", "nested"):
+            schema = schema["items"]
+        assert schema == {"type": "string", "enum": ["red", "blue"]}
 
     @pytest.mark.parametrize(
-        "annotation", [Optional[list[str]], list[int] | None, list[list[str]] | None]
+        "annotation",
+        [
+            Optional[list[str]],
+            list[int] | None,
+            list[list[str]] | None,
+            set[str] | None,
+        ],
     )
     def test_optional_lists_have_array_schemas(self, annotation):
         def function(value):

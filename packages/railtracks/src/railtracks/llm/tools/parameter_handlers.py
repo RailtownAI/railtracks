@@ -1,11 +1,12 @@
 import inspect
 import types
 from abc import ABC, abstractmethod
+from enum import Enum
 from typing import Any, List, Literal, Optional, Set, Tuple, Union, get_origin
 
 from pydantic import BaseModel
 
-from ._annotations import model_parameter, validate_nested_types
+from ._annotations import enum_parameter, model_parameter, validate_nested_types
 from .docstring_parser import param_from_python_type
 from .parameters import (
     ArrayParameter,
@@ -267,6 +268,9 @@ class DefaultParameterHandler(ParameterHandler):
     ) -> Parameter:
         if isinstance(param_annotation, Parameter):
             return param_annotation  # pass-through if already a Parameter
+
+        if isinstance(param_annotation, type) and issubclass(param_annotation, Enum):
+            return enum_parameter(param_annotation, param_name, description, required)
 
         if param_annotation is not inspect.Parameter.empty:
             validate_nested_types(param_annotation)

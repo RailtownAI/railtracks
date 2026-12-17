@@ -17,6 +17,7 @@ from railtracks.guardrails.llm.concrete import InputGuard, OutputGuard
 from railtracks.llm import Message, MessageHistory, Parameter, SystemMessage, Tool
 from railtracks.llm.message import AssistantMessage, Role
 from railtracks.llm.response import Response
+from railtracks.llm.tools.tool import ToolCreationError
 from railtracks.middleware import wrap_node
 from railtracks.nodes.nodes import Node
 
@@ -27,6 +28,19 @@ class Schema(BaseModel):
 
 def dummy_model():
     return MagicMock()
+
+
+def test_agent_rejects_unsupported_function_tool_annotation(mock_llm):
+    @rt.function_node
+    def runtime_node(payload: bytes):
+        return payload
+
+    with pytest.raises(ToolCreationError, match="payload.*bytes"):
+        rt.agent_node(
+            system_message="Use the tool.",
+            llm=mock_llm(),
+            tool_nodes=[runtime_node],
+        )
 
 
 async def async_func(x: int) -> int:

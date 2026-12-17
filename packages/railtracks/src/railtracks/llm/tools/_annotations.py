@@ -5,7 +5,7 @@ from typing import Any, Literal, get_args, get_origin
 
 from pydantic import BaseModel
 
-from .parameters import ObjectParameter, ParameterType
+from .parameters import ObjectParameter, Parameter, ParameterType
 from .schema_parser import parse_model_properties
 
 
@@ -33,11 +33,37 @@ def model_parameter(
     )
 
 
+def enum_parameter(
+    enum_type: type[Enum], name: str, description: str | None, required: bool
+) -> Parameter:
+    """Describe an enum using its JSON-compatible member values."""
+    values = [member.value for member in enum_type]
+    if not values:
+        raise ValueError(f"Enum {enum_type!r} has no values")
+    types = list(
+        dict.fromkeys(
+            ParameterType.from_python_type(type(v), strict=True).value for v in values
+        )
+    )
+    if any(t in ("array", "object") for t in types):
+        raise ValueError(f"Enum {enum_type!r} has non-scalar values")
+    return Parameter(
+        name=name,
+        param_type=types[0] if len(types) == 1 else types,
+        description=description,
+        required=required,
+        enum=values,
+    )
+
+
 def validate_nested_types(annotation: Any) -> None:
     """Reject unsupported concrete types within a tool annotation."""
     if annotation is Any or annotation is type(None):
         return
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return
+    if isinstance(annotation, type) and issubclass(annotation, Enum):
+        enum_parameter(annotation, "", None, True)
         return
     origin = get_origin(annotation)
     if origin is Literal:

@@ -6,11 +6,12 @@ parameter descriptions and other documentation.
 """
 
 import re
+from enum import Enum
 from typing import Any, Dict, get_args, get_origin
 
 from pydantic import BaseModel
 
-from ._annotations import model_parameter, validate_nested_types
+from ._annotations import enum_parameter, model_parameter, validate_nested_types
 from .parameters import ArrayParameter, Parameter, ParameterType
 
 # Section headers that can follow an "Args:" block and therefore end it. Matched
@@ -142,10 +143,12 @@ def param_from_python_type(
     py_type, name: str = "", description: str | None = None, required: bool = True
 ) -> Parameter:
     validate_nested_types(py_type)
+    if isinstance(py_type, type) and issubclass(py_type, Enum):
+        return enum_parameter(py_type, name, description, required)
     if isinstance(py_type, type) and issubclass(py_type, BaseModel):
         return model_parameter(py_type, name, description, required)
     args = get_args(py_type)
-    if get_origin(py_type) is list and args:
+    if get_origin(py_type) in (list, set) and args:
         return ArrayParameter(
             name=name,
             items=param_from_python_type(args[0], f"{name}_item"),
