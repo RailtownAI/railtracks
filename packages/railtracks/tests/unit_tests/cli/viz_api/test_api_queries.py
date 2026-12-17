@@ -1847,6 +1847,39 @@ def test_responses_sharing_a_timestamp_give_one_row_per_node(
     assert detail["output"]["content"] == "from model-b"
 
 
+def test_model_fields_of_tied_responses_come_from_one_response(tmp_path: Path) -> None:
+    """The last response reports no model name, so a query that picks each field
+    on its own would pair the other response's model with this one's provider."""
+    events = _costed_session_events(_COST_SESSION, [0.05, 0.01])
+    responses = [e for e in events if e["event_type"] == "llm.response"]
+    models = [("openai", "model-a", "model-a"), ("anthropic", "model-b", None)]
+    for response, (provider, model, reported) in zip(responses, models, strict=True):
+        response["payload"] = {
+            **response["payload"],  # type: ignore[dict-item]
+            "parent_llm_type_id": f"llm-{model}",
+            "reported_model_name": reported,
+        }
+        events.append(
+            _event(
+                f"creation-{model}",
+                "llm.creation",
+                _COST_SESSION,
+                {
+                    "llm_id": f"llm-{model}",
+                    "model_provider": provider,
+                    "model_name": model,
+                },
+            )
+        )
+    _write_events(tmp_path, _COST_SESSION, *events)
+
+    query = queries.get_query(tmp_path)
+    assert query is not None
+    [row] = queries.list_llm_totals_by_node(query.con, _COST_SESSION)
+
+    assert (row["model_name"], row["model_provider"]) == ("model-b", "anthropic")
+
+
 @pytest.mark.parametrize(
     ("order", "expected"),
     [("asc", [0.0, 0.01, 0.05, None]), ("desc", [0.05, 0.01, 0.0, None])],
