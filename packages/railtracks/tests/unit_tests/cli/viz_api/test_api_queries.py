@@ -13,7 +13,13 @@ import pytest
 from fastapi.testclient import TestClient
 from railtracks.cli.viz_api import queries
 from railtracks.cli.viz_api._logging import set_debug
-from railtracks.cli.viz_api.models import MiddlewareSortField, SortOrder
+from railtracks.cli.viz_api.models import (
+    GraphNode,
+    MiddlewareSortField,
+    NodeDetail,
+    NodeStatus,
+    SortOrder,
+)
 from railtracks.cli.viz_api.routes._common import get_query_or_404, get_query_or_none
 from railtracks.cli.viz_server import app
 from railtracks.observability.storage import EVENTS_DIR_ENV
@@ -1872,3 +1878,28 @@ def test_unpriced_traces_sort_last_by_cost(
     )
 
     assert [row["total_cost"] for row in page["rows"]] == expected
+
+
+@pytest.mark.parametrize("model", [GraphNode, NodeDetail])
+def test_node_status_is_a_required_node_status(model: type) -> None:
+    field = model.model_fields["status"]
+    assert field.annotation is NodeStatus
+    assert field.is_required()
+
+
+def test_node_detail_without_a_node_row_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_events(
+        tmp_path,
+        _DECISION_SESSION,
+        *_decision_session_events(_DECISION_SESSION, with_llm=True),
+    )
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    monkeypatch.setattr(queries, "list_session_node_rows", lambda con, sid: [])
+
+    response = TestClient(app).get(
+        f"/api/v2/sessions/{_DECISION_SESSION}/nodes/{_AGENT_NODE}"
+    )
+
+    assert response.status_code == 404
