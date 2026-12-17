@@ -411,6 +411,14 @@ class DecisionCall(BaseModel):
     latency_seconds: float | None = None
 
 
+class NodeError(BaseModel):
+    """The exception a failed node raised."""
+
+    name: str
+    message: str
+    traceback: str | None = None
+
+
 class NodeDetail(BaseModel):
     """Everything the node details panel renders for one selected node."""
 
@@ -421,6 +429,8 @@ class NodeDetail(BaseModel):
     #: panel can tag a failed response without consulting the session tree —
     #: the on-canvas inspector has no tree to consult.
     status: NodeStatus
+    #: Set exactly when ``status`` is "failure".
+    error: NodeError | None = None
     inputs: list[LLMContent] = Field(default_factory=list)
     #: Agent nodes: the final LLM reply. None for Tool nodes.
     output: LLMContent | None = None

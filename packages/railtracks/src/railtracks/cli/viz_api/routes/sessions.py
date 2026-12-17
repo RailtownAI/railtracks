@@ -17,7 +17,9 @@ from ..models import (
     Guardrail,
     LLMContent,
     NodeDetail,
+    NodeError,
     NodeRef,
+    NodeStatus,
     SessionDetail,
     SessionFilterOptions,
     SessionGraph,
@@ -192,12 +194,18 @@ async def get_node_detail(
     node_id: str = PathParam(...),
     q: EventQuery = Depends(get_query_or_404),
 ) -> NodeDetail:
-    """Inputs, outputs, cost, latency and guardrails for one node."""
+    """Inputs, outputs, error, cost, latency and guardrails for one node."""
     node_rows = queries.list_session_node_rows(q.con, session_id)
     this_row = next((r for r in node_rows if r["node_id"] == node_id), None)
     if this_row is None:
         raise HTTPException(status_code=404, detail="node not found")
     latency = _latency(this_row)
+    status = _node_status(this_row)
+    error = (
+        queries.get_node_error(q.con, session_id, node_id)
+        if status is NodeStatus.FAILURE
+        else None
+    )
     guardrails = queries.list_guardrails_by_node(q.con, session_id).get(node_id, [])
 
     node_type = this_row["node_type"]
@@ -226,7 +234,8 @@ async def get_node_detail(
         node_id=node_id,
         node_type=node_type,
         name=name,
-        status=_node_status(this_row),
+        status=status,
+        error=NodeError(**error) if error else None,
         inputs=inputs,
         output=output,
         tool_output=tool_output,

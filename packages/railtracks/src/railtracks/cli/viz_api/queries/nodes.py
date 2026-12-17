@@ -29,8 +29,9 @@ def list_session_node_rows(
     marks a root. A node whose own middleware raised before it ran (a blocking
     ``@wrap_node`` guard, a declined ``pre_verifier``) emits no ``node.invocation``,
     so its parent comes from ``node.destruction``, which fires outside the
-    middleware. ``failed`` is true when any ``node.failure`` was seen or
-    ``node.destruction`` reports a failure, the only failure such a node records.
+    middleware. ``failed`` is the outcome ``node.destruction`` reports, so a node
+    that recovered from a failed attempt did not fail. A node with no destruction
+    (still running, or cancelled) failed if any ``node.failure`` was seen.
     """
     sql = """
     WITH creation AS (
@@ -50,7 +51,8 @@ def list_session_node_rows(
       SELECT parent_node_id                     AS node_id,
              MAX(spatial_parent_node_id)        AS parent_node_id,
              MAX(duration_seconds)              AS duration_seconds,
-             MAX(timestamp)                     AS ended_at
+             MAX(timestamp)                     AS ended_at,
+             ARG_MAX(status, timestamp)         AS status
       FROM node
       WHERE event_type = 'node.destruction' AND scope_id = ?
       GROUP BY parent_node_id
@@ -58,9 +60,7 @@ def list_session_node_rows(
     failure AS (
       SELECT DISTINCT parent_node_id AS node_id
       FROM node
-      WHERE scope_id = ?
-        AND (event_type = 'node.failure'
-             OR (event_type = 'node.destruction' AND status = 'failure'))
+      WHERE event_type = 'node.failure' AND scope_id = ?
     )
     SELECT c.node_id,
            c.name,
@@ -70,7 +70,8 @@ def list_session_node_rows(
            EPOCH(c.created_at)              AS created_at,
            EPOCH(i.started_at)              AS started_at,
            EPOCH(d.ended_at)                AS ended_at,
-           (f.node_id IS NOT NULL)          AS failed
+           COALESCE(d.status = 'failure', f.node_id IS NOT NULL)
+                                            AS failed
     FROM creation c
     LEFT JOIN invocation  i USING (node_id)
     LEFT JOIN destruction d USING (node_id)
@@ -253,6 +254,36 @@ def list_decision_calls(
             }
         )
     return calls
+
+
+def get_node_error(
+    con: DuckDBPyConnection, session_id: str, node_id: str
+) -> dict[str, Any] | None:
+    """The exception a failed node raised: the one its ``node.destruction``
+    reports, else the one from its last failed attempt. None if it has neither.
+
+    A node that recovered still returns its last failed attempt, so call this only
+    for a node that ``list_session_node_rows`` reports as failed.
+    """
+    sql = """
+    SELECT exception_name    AS name,
+           exception_message AS message,
+           traceback
+    FROM node
+    WHERE scope_id = ?
+      AND parent_node_id = ?
+      AND (event_type = 'node.failure'
+           OR (event_type = 'node.destruction' AND status = 'failure'))
+    ORDER BY (event_type = 'node.destruction') DESC, timestamp DESC, event_id DESC
+    LIMIT 1
+    """
+    rows = _rows(
+        con,
+        sql,
+        (session_id, node_id),
+        label=f"get_node_error({node_id[:8]})",
+    )
+    return rows[0] if rows else None
 
 
 def get_agent_io(
