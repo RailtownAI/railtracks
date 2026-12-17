@@ -256,23 +256,6 @@ def list_decision_calls(
     return calls
 
 
-def get_node_row(
-    con: DuckDBPyConnection, session_id: str, node_id: str
-) -> dict[str, Any] | None:
-    sql = """
-    SELECT node_id, name, node_type
-    FROM node
-    WHERE event_type = 'node.creation' AND scope_id = ? AND node_id = ?
-    """
-    rows = _rows(
-        con,
-        sql,
-        (session_id, node_id),
-        label=f"get_node_row({node_id[:8]})",
-    )
-    return rows[0] if rows else None
-
-
 def get_node_error(
     con: DuckDBPyConnection, session_id: str, node_id: str
 ) -> dict[str, Any] | None:

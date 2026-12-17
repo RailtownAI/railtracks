@@ -428,7 +428,7 @@ class NodeDetail(BaseModel):
     #: Matches ``GraphNode.status`` for the same node. Present so the details
     #: panel can tag a failed response without consulting the session tree —
     #: the on-canvas inspector has no tree to consult.
-    status: NodeStatus = NodeStatus.SUCCESS
+    status: NodeStatus
     #: Set exactly when ``status`` is "failure".
     error: NodeError | None = None
     inputs: list[LLMContent] = Field(default_factory=list)
@@ -471,8 +471,7 @@ class GraphNode(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     latency_seconds: float | None = None
-    #: "success" | "failure" | "running".
-    status: str | None = None
+    status: NodeStatus
     #: The session's entry point; see ``TreeNode.is_entry_point``.
     is_entry_point: bool = False
     guardrails: list[Guardrail] = Field(default_factory=list)

@@ -13,7 +13,13 @@ import pytest
 from fastapi.testclient import TestClient
 from railtracks.cli.viz_api import queries
 from railtracks.cli.viz_api._logging import set_debug
-from railtracks.cli.viz_api.models import MiddlewareSortField, SortOrder
+from railtracks.cli.viz_api.models import (
+    GraphNode,
+    MiddlewareSortField,
+    NodeDetail,
+    NodeStatus,
+    SortOrder,
+)
 from railtracks.cli.viz_api.routes._common import get_query_or_404, get_query_or_none
 from railtracks.cli.viz_server import app
 from railtracks.observability.storage import EVENTS_DIR_ENV
@@ -2015,6 +2021,39 @@ def test_responses_sharing_a_timestamp_give_one_row_per_node(
     assert detail["output"]["content"] == "from model-b"
 
 
+def test_model_fields_of_tied_responses_come_from_one_response(tmp_path: Path) -> None:
+    """The last response reports no model name, so a query that picks each field
+    on its own would pair the other response's model with this one's provider."""
+    events = _costed_session_events(_COST_SESSION, [0.05, 0.01])
+    responses = [e for e in events if e["event_type"] == "llm.response"]
+    models = [("openai", "model-a", "model-a"), ("anthropic", "model-b", None)]
+    for response, (provider, model, reported) in zip(responses, models, strict=True):
+        response["payload"] = {
+            **response["payload"],  # type: ignore[dict-item]
+            "parent_llm_type_id": f"llm-{model}",
+            "reported_model_name": reported,
+        }
+        events.append(
+            _event(
+                f"creation-{model}",
+                "llm.creation",
+                _COST_SESSION,
+                {
+                    "llm_id": f"llm-{model}",
+                    "model_provider": provider,
+                    "model_name": model,
+                },
+            )
+        )
+    _write_events(tmp_path, _COST_SESSION, *events)
+
+    query = queries.get_query(tmp_path)
+    assert query is not None
+    [row] = queries.list_llm_totals_by_node(query.con, _COST_SESSION)
+
+    assert (row["model_name"], row["model_provider"]) == ("model-b", "anthropic")
+
+
 @pytest.mark.parametrize(
     ("order", "expected"),
     [("asc", [0.0, 0.01, 0.05, None]), ("desc", [0.05, 0.01, 0.0, None])],
@@ -2040,3 +2079,27 @@ def test_unpriced_traces_sort_last_by_cost(
     )
 
     assert [row["total_cost"] for row in page["rows"]] == expected
+
+
+@pytest.mark.parametrize("model", [GraphNode, NodeDetail])
+def test_node_status_is_a_required_node_status(model: type) -> None:
+    field = model.model_fields["status"]
+    assert field.annotation is NodeStatus
+    assert field.is_required()
+
+
+def test_node_detail_for_an_unknown_node_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_events(
+        tmp_path,
+        _DECISION_SESSION,
+        *_decision_session_events(_DECISION_SESSION, with_llm=True),
+    )
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    response = TestClient(app).get(
+        f"/api/v2/sessions/{_DECISION_SESSION}/nodes/no-such-node"
+    )
+
+    assert response.status_code == 404

@@ -195,14 +195,12 @@ async def get_node_detail(
     q: EventQuery = Depends(get_query_or_404),
 ) -> NodeDetail:
     """Inputs, outputs, error, cost, latency and guardrails for one node."""
-    node_row = queries.get_node_row(q.con, session_id, node_id)
-    if node_row is None:
-        raise HTTPException(status_code=404, detail="node not found")
-
     node_rows = queries.list_session_node_rows(q.con, session_id)
     this_row = next((r for r in node_rows if r["node_id"] == node_id), None)
-    latency = _latency(this_row) if this_row else None
-    status = _node_status(this_row) if this_row else NodeStatus.SUCCESS
+    if this_row is None:
+        raise HTTPException(status_code=404, detail="node not found")
+    latency = _latency(this_row)
+    status = _node_status(this_row)
     error = (
         queries.get_node_error(q.con, session_id, node_id)
         if status is NodeStatus.FAILURE
@@ -210,8 +208,8 @@ async def get_node_detail(
     )
     guardrails = queries.list_guardrails_by_node(q.con, session_id).get(node_id, [])
 
-    node_type = node_row["node_type"]
-    name = node_row["name"] or node_type
+    node_type = this_row["node_type"]
+    name = this_row["name"] or node_type
 
     node_totals = queries.list_llm_totals_by_node(q.con, session_id, node_id)
     totals = node_totals[0] if node_totals else _NO_USAGE
