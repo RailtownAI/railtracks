@@ -1887,7 +1887,7 @@ def test_node_status_is_a_required_node_status(model: type) -> None:
     assert field.is_required()
 
 
-def test_node_detail_without_a_node_row_is_not_found(
+def test_node_detail_for_an_unknown_node_is_not_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_events(
@@ -1896,10 +1896,9 @@ def test_node_detail_without_a_node_row_is_not_found(
         *_decision_session_events(_DECISION_SESSION, with_llm=True),
     )
     monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
-    monkeypatch.setattr(queries, "list_session_node_rows", lambda con, sid: [])
 
     response = TestClient(app).get(
-        f"/api/v2/sessions/{_DECISION_SESSION}/nodes/{_AGENT_NODE}"
+        f"/api/v2/sessions/{_DECISION_SESSION}/nodes/no-such-node"
     )
 
     assert response.status_code == 404
