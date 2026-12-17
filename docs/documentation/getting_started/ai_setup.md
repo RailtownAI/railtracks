@@ -150,6 +150,7 @@ railtracks add --list
 | `agent-builder` | Build agents, tools, flows, and multi-agent workflows with railtracks |
 | `rag` | Build retrieval-augmented generation (RAG) pipelines with loaders, chunkers, embedders, and vector stores |
 | `middleware` | Add middleware to railtracks nodes and agents, including retries, logging, and guardrails |
+| `llm-calls` | Move a direct LLM SDK call into a railtracks agent, keeping its settings, structured output, errors, and tests |
 
 
 ## How It Works

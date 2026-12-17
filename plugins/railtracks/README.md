@@ -18,6 +18,7 @@ Then start a new session or run `/reload-plugins`.
 | `agent-builder` | Build agents, tools, flows, and multi-agent workflows |
 | `middleware` | Add retries, logging, guardrails, and other middleware to agents and nodes |
 | `rag` | Build retrieval-augmented generation pipelines over your documents |
+| `llm-calls` | Move a direct LLM SDK call into an agent, keeping its settings, errors, and tests |
 
 These are the same skills `railtracks add claude:<skill>` installs. The plugin follows the `main` branch and works in every project, before Railtracks is installed. `railtracks add` writes the skills into one project, matched to the Railtracks version installed there, so you can commit them for your team.
 

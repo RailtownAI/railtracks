@@ -9,7 +9,7 @@ from railtracks.cli._skillkit.registry import (
     load_skill,
 )
 
-BUNDLED_SKILLS = ("agent-builder", "middleware", "rag")
+BUNDLED_SKILLS = ("agent-builder", "llm-calls", "middleware", "rag")
 
 
 def write_skill(
