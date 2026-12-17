@@ -228,8 +228,7 @@ async def test_astream_tool_calling_unsupported_model_falls_back_buffered(mock_l
 @pytest.mark.asyncio
 async def test_astream_mid_stream_node_failure_propagates_and_cleans_up(mock_llm):
     """If the node raises partway through streaming, the exception propagates out
-    of the `async for` loop (matching rt.call), and the completion subscriber is
-    unsubscribed (no dangling subscription left behind)."""
+    of the async for loop (matching rt.call) after the driver has exited."""
 
     class _FailingLLM(mock_llm):
         async def _astream_chat(self, messages, **kwargs):
@@ -253,7 +252,7 @@ async def test_astream_mid_stream_node_failure_propagates_and_cleans_up(mock_llm
                 seen.append(chunk)
 
         assert seen == ["a", "b"]
-        assert stream._sub_id is None
+        assert stream._driver.done()
 
     await rt.Flow(
         "test_astream_mid_stream_node_failure_propagates_and_cleans_up", entry

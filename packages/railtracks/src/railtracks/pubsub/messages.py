@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, Type, TypeVa
 from railtracks.nodes.nodes import Node, NodeState
 
 if TYPE_CHECKING:
+    from railtracks._attempt import OwnedRequest
     from railtracks.context.scope_link import ScopeLink
     from railtracks.context.session_context import ScopeEntry
 
@@ -132,6 +133,7 @@ class RequestCreation(RequestCompletionMessage):
         new_node_type: The node type to instantiate for this request.
         args: The positional arguments to pass to the node.
         kwargs: The keyword arguments to pass to the node.
+        execution: Ownership and completion handle for this invocation.
         stream_queue: When set, the created node is the entry of a streamed invocation (see
             `rt.astream`): its LLM node writes each token chunk directly onto this queue, which
             the `Stream` handle drains. Frame-local — it applies only to the node created by
@@ -150,6 +152,7 @@ class RequestCreation(RequestCompletionMessage):
         args,
         kwargs,
         stream_queue: asyncio.Queue[Any] | None = None,
+        execution: OwnedRequest | None = None,
     ):
         self.current_node_id = current_node_id
         self.current_run_id = current_run_id
@@ -160,6 +163,7 @@ class RequestCreation(RequestCompletionMessage):
         self.args = args
         self.kwargs = kwargs
         self.stream_queue = stream_queue
+        self.execution = execution
 
     def __repr__(self):
         return (

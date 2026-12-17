@@ -93,7 +93,11 @@ def test_event_type_strings():
     assert SessionStarted(**_started_kwargs()).event_type() == "session.started"
     assert (
         SessionCompleted(
-            session_id="sess-1", status="success", error=None, duration_seconds=0.1
+            session_id="sess-1",
+            status="success",
+            outcome="success",
+            error=None,
+            duration_seconds=0.1,
         ).event_type()
         == "session.completed"
     )

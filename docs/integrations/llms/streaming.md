@@ -32,7 +32,8 @@ A few details worth knowing:
 
 - **Frame-local.** Only the agent you invoke streams its LLM response. Nested `rt.call` children, such as agents used as tools, run buffered.
 - **Errors.** If the node fails mid-stream, the exception is raised out of the `async for` loop (or the `await`), just as it is with `rt.call`.
-- **Early exit.** Breaking out of the loop does not cancel the run; it finishes in the background. Await the stream afterwards to collect the final result.
+- **Early exit.** Breaking out of the loop leaves the stream running within its attempt. Await the stream afterwards to collect the final result. A stream started inside another node belongs to that node's run, so it is stopped when that run ends.
+- **Cancellation.** Cancelling the reader while it waits for a chunk or result stops the streamed invocation and waits for bounded cleanup. Railtracks records in-flight work whose exit it cannot confirm as abandoned. Cancellation during code in the loop body reaches the stream only if that code is awaiting the stream.
 - **Timeouts.** The session `timeout` applies to the whole streamed run as a wall-clock limit.
 - **Tool calling.** Token streaming works with tool calling on every provider whose model supports both, including OpenAI, Anthropic, and Gemini. The tool calls themselves are not yielded as chunks; they arrive whole on the final result. Any text the model speaks alongside them still streams, as do the turns around them. If a model cannot stream tool calls, that call falls back to a buffered model call (with a logged warning) and the final result is unaffected.
 

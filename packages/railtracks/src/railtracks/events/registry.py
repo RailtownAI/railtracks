@@ -70,7 +70,7 @@ _PARENT: dict[str, ColumnSpec] = {
 }
 
 # Every event carries ``timestamp`` from SessionEventBase.
-_BASE: dict[str, ColumnSpec] = {"timestamp": TIMESTAMP}
+_BASE: dict[str, ColumnSpec] = {"timestamp": TIMESTAMP, "attempt_id": STRING}
 
 # Creation events carry spatial_parent (always NoSpatialParent at runtime, but
 # the flat column shape stays uniform) and no ``parent``. Parent events layer
@@ -114,7 +114,7 @@ NAMESPACE_COLUMNS: dict[str, dict[str, ColumnSpec]] = {
         "kwargs": JSON,
         "response": JSON,
         "duration_seconds": FLOAT,
-        "status": _enum("success", "failure"),
+        "status": _enum("success", "failure", "cancelled", "abandoned"),
         "fatal": BOOLEAN,
         "traceback": STRING,
         "frames": JSON,
@@ -159,6 +159,9 @@ NAMESPACE_COLUMNS: dict[str, dict[str, ColumnSpec]] = {
         "end_on_error": BOOLEAN,
         "save_state": BOOLEAN,
         "status": _enum("success", "failure"),
+        "outcome": _enum(
+            "success", "failure", "budget_exceeded", "cancelled", "infra_error"
+        ),
         "error": STRING,
         "duration_seconds": FLOAT,
         "fatal": BOOLEAN,

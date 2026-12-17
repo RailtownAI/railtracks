@@ -6,6 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
+from railtracks._attempt import accepts_work, current_request
 from railtracks.context.central import get_publisher
 from railtracks.nodes.nodes import NodeState
 from railtracks.pubsub.messages import RequestFailure, RequestSuccess
@@ -46,24 +47,33 @@ class AsyncioExecutionStrategy(TaskExecutionStrategy):
         """
         task.node.bind_scope_manager(self.scope_manager)
 
-        publisher = get_publisher()
+        request = current_request.get()
+        publisher = get_publisher() if request is None else None
 
         response = None
         try:
             with self.scope_manager.enter_node(task.node.uuid):
                 result = await task.invoke()
 
+            if request is not None and not accepts_work(request.attempt, request):
+                return None
             response = RequestSuccess(
                 request_id=task.request_id,
                 node_state=NodeState(task.node),
                 result=result,
             )
         except Exception as e:
+            if request is not None and not accepts_work(request.attempt, request):
+                return None
             response = RequestFailure(
                 request_id=task.request_id, node_state=NodeState(task.node), error=e
             )
         finally:
-            if response is not None and publisher.is_running():
+            if (
+                response is not None
+                and publisher is not None
+                and publisher.is_running()
+            ):
                 await publisher.publish(response)
 
         return response

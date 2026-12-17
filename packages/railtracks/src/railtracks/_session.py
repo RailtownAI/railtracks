@@ -12,6 +12,7 @@ from railtracks.exceptions.messages.exception_messages import (
 )
 from railtracks.paths import ensure_gitignore, resolve_railtracks_home
 
+from ._attempt import SessionAttempts
 from .context.central import (
     ContextVarScopeManager,
     delete_globals,
@@ -135,6 +136,7 @@ class Session:
         add_inline_listener(_node_internals.record)
 
         # held so the context survives `delete_globals()` on close
+        self._attempts = SessionAttempts()
         self.context = register_globals(
             session_id=self._identifier,
             rt_publisher=self.publisher,
@@ -143,6 +145,7 @@ class Session:
             flow_name=self.flow_name,
             flow_id=self.flow_id,
             session_name=self.name,
+            session_attempts=self._attempts,
         )
 
         # set at exit, so payload() still works once the events have been released
@@ -183,6 +186,7 @@ class Session:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        self._attempts.close()
         if self.executor_config.save_state:
             try:
                 railtracks_dir = resolve_railtracks_home()

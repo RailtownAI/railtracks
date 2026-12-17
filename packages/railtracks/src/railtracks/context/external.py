@@ -3,9 +3,11 @@ from __future__ import annotations
 import inspect
 import threading
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, ItemsView, KeysView, TypeVar
+from contextlib import nullcontext
+from typing import Any, Callable, ContextManager, Dict, ItemsView, KeysView, TypeVar
 
 _MISSING = object()
+_WriteGuard = Callable[[], ContextManager[None]]
 _T = TypeVar("_T")
 
 
@@ -78,15 +80,19 @@ class MutableExternalContext(ExternalContext):
     def __init__(
         self,
         input_dict: Dict[str, Any] | None = None,
+        *,
+        write_guard: _WriteGuard = nullcontext,
     ):
         if input_dict is not None:
             self._context_var_store = input_dict
         else:
             self._context_var_store = {}
         self._lock = threading.RLock()
+        self._values_lock = threading.RLock()
+        self._write_guard = write_guard
 
     def _snapshot(self) -> dict[str, Any]:
-        with self._lock:
+        with self._values_lock:
             return dict(self._context_var_store)
 
     def update(self, data: Dict[str, Any]) -> None:
@@ -95,7 +101,7 @@ class MutableExternalContext(ExternalContext):
         delete any existing keys.
         """
         copied = dict(data)
-        with self._lock:
+        with self._lock, self._write_guard(), self._values_lock:
             self._context_var_store.update(copied)
 
     def get(self, key: str, *, default: Any | None = None):
@@ -119,14 +125,14 @@ class MutableExternalContext(ExternalContext):
         Puts the value in the context under the provided key. If another value already exists under that key, it
         will be overwritten.
         """
-        with self._lock:
+        with self._lock, self._write_guard(), self._values_lock:
             self._context_var_store[key] = value
 
     def delete(self, key: str):
         """
         Deletes the value in the context under the provided key. If the key does not exist, it will raise a KeyError.
         """
-        with self._lock:
+        with self._lock, self._write_guard(), self._values_lock:
             try:
                 del self._context_var_store[key]
             except KeyError:
@@ -179,6 +185,8 @@ class MutableExternalContext(ExternalContext):
         if inspect.iscoroutinefunction(fn):
             raise TypeError("mutate() callback must be synchronous.")
 
+        with self._write_guard():
+            pass
         with self._lock:
             if key in self._context_var_store:
                 current = self._context_var_store[key]
@@ -192,15 +200,22 @@ class MutableExternalContext(ExternalContext):
                 new_value.close()
                 raise TypeError("mutate() callback must be synchronous.")
 
-            self._context_var_store[key] = new_value
+            with self._write_guard(), self._values_lock:
+                self._context_var_store[key] = new_value
             return new_value
 
     def __getstate__(self) -> dict[str, Any]:
-        with self._lock:
-            state = {k: v for k, v in self.__dict__.items() if k != "_lock"}
+        with self._values_lock:
+            state = {
+                k: v
+                for k, v in self.__dict__.items()
+                if k not in ("_lock", "_values_lock")
+            }
             state["_context_var_store"] = dict(self._context_var_store)
             return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
+        self.__dict__.setdefault("_write_guard", nullcontext)
         self._lock = threading.RLock()
+        self._values_lock = threading.RLock()

@@ -10,6 +10,7 @@ import threading
 import time
 import wave
 from abc import ABC
+from contextlib import aclosing
 from json import JSONDecodeError
 from typing import (
     Any,
@@ -47,6 +48,7 @@ from .._exceptions import (
     ProviderTimeoutError,
     RetryError,
 )
+from .._workers import run_in_worker
 from ..attachment_formats import detect_mime
 from ..content import ToolCall
 from ..history import MessageHistory
@@ -868,7 +870,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         stop = threading.Event()
 
         worker = asyncio.ensure_future(
-            asyncio.to_thread(self._pump_sync_stream, make_stream, loop, queue, stop)
+            run_in_worker(self._pump_sync_stream, make_stream, loop, queue, stop)
         )
         try:
             while True:
@@ -1185,8 +1187,9 @@ class LiteLLMWrapper(ModelBase, ABC):
             )
             return self._stream_handler_base(raw, start_time)
 
-        async for item in self._bridge_sync_stream(_open):
-            yield item
+        async with aclosing(self._bridge_sync_stream(_open)) as stream:
+            async for item in stream:
+                yield item
 
     async def _astream_chat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
@@ -1198,8 +1201,9 @@ class LiteLLMWrapper(ModelBase, ABC):
             )
             return self._stream_handler_base(raw, start_time)
 
-        async for item in self._bridge_sync_stream(_open):
-            yield item
+        async with aclosing(self._bridge_sync_stream(_open)) as stream:
+            async for item in stream:
+                yield item
 
     async def _astream_structured(
         self, messages: MessageHistory, schema: Type[BaseModel]
@@ -1213,8 +1217,9 @@ class LiteLLMWrapper(ModelBase, ABC):
             )
             return self._stream_handler_base(raw, start_time, schema)
 
-        async for item in self._bridge_sync_stream(_open):
-            yield item
+        async with aclosing(self._bridge_sync_stream(_open)) as stream:
+            async for item in stream:
+                yield item
 
     def supports_streamed_tool_calling(self) -> bool:
         """Whether litellm can stream tool calls for this model.
@@ -1375,20 +1380,20 @@ class LiteLLMWrapper(ModelBase, ABC):
     # litellm's async API (`acompletion`) is intentionally not used: its sync counterpart is
     # better maintained and does not leak the noisy logs/warnings the async path is prone to.
     # The async surface is preserved by running the blocking sync calls on a worker thread
-    # (`asyncio.to_thread`), exactly as the framework's buffered node path already does.
+    # using the same worker tracking as buffered node calls when running inside a node.
 
     async def _achat(self, messages: MessageHistory) -> Response:
-        return await asyncio.to_thread(self._chat, messages)
+        return await run_in_worker(self._chat, messages)
 
     async def _astructured(
         self, messages: MessageHistory, schema: Type[BaseModel]
     ) -> Response:
-        return await asyncio.to_thread(self._structured, messages, schema)
+        return await run_in_worker(self._structured, messages, schema)
 
     async def _achat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
     ) -> Response:
-        return await asyncio.to_thread(self._chat_with_tools, messages, tools)
+        return await run_in_worker(self._chat_with_tools, messages, tools)
 
     # ================ END Async LLM calls ===============
 
