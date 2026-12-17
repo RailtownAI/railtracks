@@ -2161,6 +2161,108 @@ class TestOrderedContentParts:
 # =================================== END Ordered content parts Tests ====================================
 
 
+# =================================== START #1803 detail= wire tests ====================================
+
+_DETAIL_PNG = b"\x89PNG\r\n\x1a\n" + bytes(16)
+_DETAIL_MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"
+
+
+class TestDetailWireFormat:
+    """#1803: detail= on attachments must be translated per provider before reaching the wire."""
+
+    def _openai_wrapper(self, mock_litellm_wrapper, monkeypatch):
+        from railtracks.llm.providers import ModelProvider
+
+        wrapper = mock_litellm_wrapper()
+        monkeypatch.setattr(wrapper, "model_provider", lambda: ModelProvider.OPENAI)
+        return wrapper
+
+    def _gemini_wrapper(self, mock_litellm_wrapper, monkeypatch):
+        from typing import get_args
+
+        from railtracks.llm.message import Modality
+        from railtracks.llm.providers import ModelProvider
+
+        wrapper = mock_litellm_wrapper()
+        monkeypatch.setattr(wrapper, "model_provider", lambda: ModelProvider.GEMINI)
+        monkeypatch.setattr(wrapper, "_ACCEPTED_MODALITIES", frozenset(get_args(Modality)))
+        return wrapper
+
+    @pytest.mark.parametrize(
+        "detail,wire",
+        [("low", "low"), ("high", "high"), ("auto", "auto")],
+        ids=["low", "high", "auto"],
+    )
+    def test_openai_image_forwards_detail(
+        self, mock_litellm_wrapper, monkeypatch, detail, wire
+    ):
+        wrapper = self._openai_wrapper(mock_litellm_wrapper, monkeypatch)
+        part = wrapper._to_content_part(Attachment.from_bytes(_DETAIL_PNG, detail=detail))
+        assert part["type"] == "image_url"
+        assert part["image_url"]["detail"] == wire
+
+    def test_openai_image_no_detail_key_when_unset(self, mock_litellm_wrapper, monkeypatch):
+        wrapper = self._openai_wrapper(mock_litellm_wrapper, monkeypatch)
+        part = wrapper._to_content_part(Attachment.from_bytes(_DETAIL_PNG))
+        assert part["type"] == "image_url"
+        assert "detail" not in part["image_url"]
+
+    @pytest.mark.parametrize(
+        "detail,wire",
+        [("low", "low"), ("high", "high")],
+        ids=["low", "high"],
+    )
+    def test_gemini_image_forwards_low_high(
+        self, mock_litellm_wrapper, monkeypatch, detail, wire
+    ):
+        wrapper = self._gemini_wrapper(mock_litellm_wrapper, monkeypatch)
+        part = wrapper._to_content_part(Attachment.from_bytes(_DETAIL_PNG, detail=detail))
+        assert part["type"] == "image_url"
+        assert part["image_url"]["detail"] == wire
+
+    def test_gemini_image_auto_is_omitted(self, mock_litellm_wrapper, monkeypatch):
+        """Gemini silently ignores auto, so we omit it rather than send an unknown key."""
+        wrapper = self._gemini_wrapper(mock_litellm_wrapper, monkeypatch)
+        part = wrapper._to_content_part(Attachment.from_bytes(_DETAIL_PNG, detail="auto"))
+        assert part["type"] == "image_url"
+        assert "detail" not in part["image_url"]
+
+    def test_gemini_video_file_part_carries_detail(
+        self, mock_litellm_wrapper, monkeypatch
+    ):
+        """Gemini reads detail= on file parts (video resolution) as well as image_url."""
+        wrapper = self._gemini_wrapper(mock_litellm_wrapper, monkeypatch)
+        part = wrapper._to_content_part(Attachment.from_bytes(_DETAIL_MP4, detail="high"))
+        assert part["type"] == "file"
+        assert part["file"]["detail"] == "high"
+
+    def test_other_provider_image_omits_detail(self, mock_litellm_wrapper):
+        """The mock provider is not in the table, so detail is never forwarded."""
+        wrapper = mock_litellm_wrapper()
+        part = wrapper._to_content_part(Attachment.from_bytes(_DETAIL_PNG, detail="high"))
+        assert part["type"] == "image_url"
+        assert "detail" not in part["image_url"]
+
+    def test_openai_file_part_no_detail(self, mock_litellm_wrapper, monkeypatch):
+        """OpenAI only reads detail on image_url, not on file parts (PDF, video etc)."""
+        from typing import get_args
+
+        from railtracks.llm.message import Modality
+        from railtracks.llm.providers import ModelProvider
+
+        wrapper = mock_litellm_wrapper(model_name="gpt-4o")
+        monkeypatch.setattr(wrapper, "model_provider", lambda: ModelProvider.OPENAI)
+        monkeypatch.setattr(wrapper, "_ACCEPTED_MODALITIES", frozenset(get_args(Modality)))
+
+        pdf = Attachment.from_bytes(b"%PDF-1.7\n")
+        part = wrapper._to_content_part(pdf)
+        assert part["type"] == "file"
+        assert "detail" not in part["file"]
+
+
+# =================================== END #1803 detail= wire tests ======================================
+
+
 def test_base_message_with_a_tool_call_list_is_sent_as_tool_calls(mock_litellm_wrapper):
     call = ToolCall(identifier="c1", name="f", arguments={"x": 1})
     wire = mock_litellm_wrapper()._to_litellm_message(

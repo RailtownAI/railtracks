@@ -231,6 +231,24 @@ _INPUT_AUDIO_FORMATS = {
 }
 
 
+# Per-provider detail translation: provider key (ModelProvider.value.lower()) ->
+# (railtracks detail hint -> wire value, or None to omit the key entirely).
+# Providers absent from this table never forward `detail` to the wire.
+#
+#   | Provider | low    | high   | auto   |
+#   |----------|--------|--------|--------|
+#   | OpenAI   | "low"  | "high" | "auto" |
+#   | Gemini   | "low"  | "high" | omit   |
+#   | Others   | omit   | omit   | omit   |
+#
+# OpenAI reads `image_url.detail`; Gemini reads it on both `image_url` and `file`
+# parts (via `_convert_detail_to_media_resolution_enum`). "auto" is silently
+# dropped by Gemini, so we omit it rather than waste a key.
+_DETAIL_WIRE_VALUES: Dict[str, Dict[str, str | None]] = {
+    "openai": {"low": "low", "high": "high", "auto": "auto"},
+    "vertex_ai": {"low": "low", "high": "high", "auto": None},
+}
+
 # OpenAI's output `audio.format` names; `pcm16` is headerless 16-bit PCM, the format it streams.
 _OUTPUT_AUDIO_MIME_TYPES = {
     "wav": "audio/wav",
@@ -242,14 +260,14 @@ _OUTPUT_AUDIO_MIME_TYPES = {
 }
 
 
-def _image_part(attachment: Attachment) -> Dict[str, Any]:
-    return {
-        "type": "image_url",
-        "image_url": {"url": attachment.encoding or attachment.url},
-    }
+def _image_part(attachment: Attachment, detail: str | None = None) -> Dict[str, Any]:
+    image_url: Dict[str, str] = {"url": attachment.encoding or attachment.url}
+    if detail is not None:
+        image_url["detail"] = detail
+    return {"type": "image_url", "image_url": image_url}
 
 
-def _file_part(attachment: Attachment) -> Dict[str, Any]:
+def _file_part(attachment: Attachment, detail: str | None = None) -> Dict[str, Any]:
     """Build a `file` part; litellm reads `format` for Gemini and Anthropic and drops it for OpenAI."""
     mime_type = attachment.mime_type
     fallback_ext = mimetypes.guess_extension(mime_type or "") or ""
@@ -260,6 +278,8 @@ def _file_part(attachment: Attachment) -> Dict[str, Any]:
     }
     if mime_type is not None:
         file["format"] = mime_type
+    if detail is not None:
+        file["detail"] = detail
     return {"type": "file", "file": file}
 
 
@@ -1424,6 +1444,23 @@ class LiteLLMWrapper(ModelBase, ABC):
             if isinstance(part, Attachment) or (isinstance(part, str) and part)
         ]
 
+    def _wire_detail(self, detail: Literal["low", "high", "auto"] | None) -> str | None:
+        """Translate an attachment's `detail=` hint to the value this provider's wire format wants.
+
+        Returns `None` when the provider does not support `detail`, or when `detail`
+        is `"auto"` on a provider that ignores it (Gemini). The translation is driven
+        by `_DETAIL_WIRE_VALUES`, keyed by `model_provider().value.lower()`.
+        """
+        if detail is None:
+            return None
+        provider = getattr(self, "model_provider", lambda: None)()
+        if provider is None:
+            return None
+        provider_key = (
+            provider.value if hasattr(provider, "value") else str(provider)
+        ).lower()
+        return _DETAIL_WIRE_VALUES.get(provider_key, {}).get(detail)
+
     def _to_content_part(self, attachment: Attachment) -> Dict[str, Any]:
         """Build the litellm content part for one attachment.
 
@@ -1458,6 +1495,14 @@ class LiteLLMWrapper(ModelBase, ABC):
             raise ValueError(
                 f"Model {self._model_name!r} does not support PDF attachments. "
                 "Use a PDF-capable model or render the PDF pages to images first."
+            )
+        # Image and video carry a provider-translated detail hint; other modalities do not.
+        if modality in ("image", "video"):
+            wire_detail = self._wire_detail(attachment.detail)
+            return (
+                _image_part(attachment, wire_detail)
+                if modality == "image"
+                else _file_part(attachment, wire_detail)
             )
         return _CONTENT_PART_BUILDERS[modality](attachment)
 
