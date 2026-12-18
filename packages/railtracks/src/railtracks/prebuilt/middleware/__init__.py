@@ -7,6 +7,7 @@ from railtracks.prebuilt.middleware.context_injection import ContextInjection
 from railtracks.prebuilt.middleware.conversation_memory import (
     ConversationMemory,
 )
+from railtracks.prebuilt.middleware.cost_limit import CostLimit, CostLimitExceededError
 from railtracks.prebuilt.middleware.lock import Lock
 from railtracks.prebuilt.middleware.max_calls import MaxCalls, MaxCallsExceededError
 from railtracks.prebuilt.middleware.post_verifier import post_verifier
@@ -20,6 +21,8 @@ from railtracks.prebuilt.middleware.tool_output_summarizer import (
 __all__ = [
     "ContextInjection",
     "ConversationMemory",
+    "CostLimit",
+    "CostLimitExceededError",
     "pre_verifier",
     "post_verifier",
     "Lock",

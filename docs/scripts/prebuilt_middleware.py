@@ -177,3 +177,26 @@ flow = rt.Flow("ChatFlow", entry_point=ChatAgent)
 # flow.invoke("What is your name?")
 # flow.invoke("What did I just ask?")  -> Agent remembers Turn 1!
 # --8<-- [end: conversation_memory]
+
+# --8<-- [start: cost_limit]
+import railtracks as rt
+from railtracks.prebuilt.middleware import CostLimit, CostLimitExceededError
+
+# CostLimit is model middleware: it checks spend before each model call.
+budgeted_agent = rt.agent_node(
+    "Budgeted",
+    llm=rt.llm.OpenAILLM("gpt-6-luna"),
+    model_middleware=[CostLimit(max_cost=0.50, custom_message="Cost budget spent")],
+)
+
+
+@rt.function_node
+async def ask_within_budget(question: str) -> str:
+    """Answer while the session has spend left under the cap."""
+    try:
+        return (await rt.call(budgeted_agent, user_input=question)).text
+    except CostLimitExceededError as exc:
+        return str(exc)
+
+
+# --8<-- [end: cost_limit]
