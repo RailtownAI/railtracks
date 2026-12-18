@@ -101,6 +101,7 @@ def _raising_middleware_events(session_id: str, name: str) -> list[dict[str, obj
                 **relationship,
                 "exception_name": "RuntimeError",
                 "exception_message": f"stopped-{session_id}",
+                "raised_here": True,
             },
         ),
     ]
@@ -308,6 +309,7 @@ def _verifier_stack_events(
                 **verifier,
                 "exception_name": "ValueError" if crash else "VerifierRejectedError",
                 "exception_message": message,
+                "raised_here": True,
             },
         )
     )
@@ -316,7 +318,12 @@ def _verifier_stack_events(
             f"failure-outer-{session_id}",
             "middleware.failure",
             session_id,
-            {**outer, "exception_name": "ValueError", "exception_message": message},
+            {
+                **outer,
+                "exception_name": "ValueError",
+                "exception_message": message,
+                "raised_here": False,
+            },
         )
     )
     return events
@@ -775,6 +782,134 @@ def test_wrapper_outside_a_failing_verifier_is_not_marked_blocked(
         1,
     )
     assert (rows["the_verifier"]["blocks"], rows["the_verifier"]["interruptions"]) == (
+        1,
+        0,
+    )
+
+
+def _stacked_failure_events(
+    session_id: str,
+    layers: list[tuple[str, bool]],
+    *,
+    node_failure_message: str | None = None,
+) -> list[dict[str, object]]:
+    """Middleware ``layers`` (outermost first, each ``(name, raised_here)``) on one node,
+    all failing with the same message, after an optional ``node.failure`` with that message."""
+    node_id = f"node-{session_id}"
+    message = "timed out"
+    events = [
+        _event(
+            f"session-{session_id}",
+            "session.started",
+            session_id,
+            {"session_id": session_id, "flow_name": f"flow-{session_id}"},
+        ),
+        _event(
+            f"node-{session_id}",
+            "node.creation",
+            session_id,
+            {"node_id": node_id, "name": node_id, "node_type": "Agent"},
+        ),
+    ]
+    if node_failure_message is not None:
+        events.append(
+            _event(
+                f"node-failure-{session_id}",
+                "node.failure",
+                session_id,
+                {
+                    "spatial_parent_type": "node",
+                    "parent_type": "node",
+                    "parent_node_id": node_id,
+                    "exception_name": "TimeoutError",
+                    "exception_message": node_failure_message,
+                },
+            )
+        )
+    for name, raised_here in reversed(layers):
+        relationship = {
+            "spatial_parent_type": "node_and_middleware",
+            "spatial_parent_node_id": node_id,
+            "parent_type": "middleware",
+            "parent_middleware_type_id": f"type-{name}",
+            "parent_middleware_invoke_id": f"invoke-{name}",
+        }
+        events.extend(
+            [
+                _event(
+                    f"creation-{name}",
+                    "middleware.creation",
+                    session_id,
+                    {"middleware_type_id": f"type-{name}", "middleware_name": name},
+                ),
+                _event(
+                    f"failure-{name}",
+                    "middleware.failure",
+                    session_id,
+                    {
+                        **relationship,
+                        "exception_name": "TimeoutError",
+                        "exception_message": message,
+                        "raised_here": raised_here,
+                    },
+                ),
+            ]
+        )
+    return events
+
+
+def _middleware_rows_by_name(tmp_path: Path) -> dict[str, dict[str, object]]:
+    query = queries.get_query(tmp_path)
+    assert query is not None
+    return {
+        row["middleware_name"]: row
+        for row in queries.list_middleware_rows(
+            query.con,
+            limit=100,
+            offset=0,
+            sort_by=MiddlewareSortField.INVOCATIONS,
+            order=SortOrder.DESC,
+        )
+    }
+
+
+def test_passthrough_wrapper_around_a_blocking_middleware_is_not_a_block(
+    tmp_path: Path,
+) -> None:
+    _write_events(
+        tmp_path,
+        "one",
+        *_stacked_failure_events(
+            "one", [("outer_audit", False), ("policy_block", True)]
+        ),
+    )
+
+    rows = _middleware_rows_by_name(tmp_path)
+
+    assert (rows["outer_audit"]["blocks"], rows["outer_audit"]["interruptions"]) == (
+        0,
+        1,
+    )
+    assert (rows["policy_block"]["blocks"], rows["policy_block"]["interruptions"]) == (
+        1,
+        0,
+    )
+
+
+def test_middleware_raising_its_own_exception_with_a_callee_message_is_a_block(
+    tmp_path: Path,
+) -> None:
+    _write_events(
+        tmp_path,
+        "one",
+        *_stacked_failure_events(
+            "one", [("own_timeout", True)], node_failure_message="timed out"
+        ),
+    )
+
+    rows = _middleware_rows_by_name(tmp_path)
+
+    assert (rows["own_timeout"]["blocks"], rows["own_timeout"]["interruptions"]) == (
         1,
         0,
     )
