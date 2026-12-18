@@ -17,6 +17,7 @@ You find the current weather and forecast for a city.
     - The whole system message goes into the calling agent's tool list. The calling agent can read it, and it is sent with every model call the calling agent makes. Write a manifest (below) if you want a shorter description, or one that doesn't reveal the prompt.
     - The description is built once, when the calling agent is created, and placeholders in it are never filled. With a system message like `"You help {customer_name}."`, the sub-agent still gets the filled value when it uses [`ContextInjection`](../middleware/prebuilt/list/context_injection.md), but the calling agent sees `{customer_name}` as written, because `ContextInjection` fills messages, not tool descriptions. Write a manifest if the description must not contain placeholders.
     - An agent with neither a system message nor a manifest raises `NodeCreationError` when you pass it to `tool_nodes`.
+    - Images and files in the sub-agent's reply reach the calling agent with its text, as for a [function tool that returns them](function_tools.md#returning-images-and-files).
 
 ## 2. Tool Manifest
 A **tool manifest** is the description an agent carries of how other agents may call it: a description of what it does and the parameters it expects. Passing `manifest=` at agent definition time sets these yourself, replacing the generated description and parameters.

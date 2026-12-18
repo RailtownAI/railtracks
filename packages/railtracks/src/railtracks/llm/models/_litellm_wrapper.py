@@ -58,6 +58,8 @@ from ..message import (
     Modality,
     Role,
     ToolMessage,
+    UserMessage,
+    UserPart,
     content_text,
 )
 from ..model import ModelBase
@@ -285,6 +287,56 @@ _CONTENT_PART_BUILDERS: Dict[Modality, Callable[[Attachment], Dict[str, Any]]] =
     "document": _file_part,
     "file": _file_part,
 }
+
+
+_TOOL_MEDIA_NOTE = (
+    "The attachments below were returned by the tool calls above; they come from the "
+    "tools, not from the user."
+)
+
+
+def _move_tool_media(
+    messages: Sequence[Message], kept: frozenset[Modality]
+) -> List[Message]:
+    """Move tool-returned media a provider cannot take in a tool result into a user message.
+
+    The user message goes after the run of tool results it came from, since strict
+    providers need every tool result right after the call that asked for it. Each moved
+    attachment leaves a note in its tool result.
+
+    Args:
+        messages: The history to send.
+        kept: The modalities the provider takes inside a tool result.
+
+    Returns:
+        The history to send, unchanged when no tool result holds other media.
+    """
+    sent: List[Message] = []
+    moved: List[UserPart] = []
+    for message in messages:
+        if not isinstance(message, ToolMessage):
+            if moved:
+                sent.append(UserMessage([_TOOL_MEDIA_NOTE, *moved]))
+                moved = []
+            sent.append(message)
+            continue
+        parts: List[UserPart] = []
+        media: List[UserPart] = []
+        for part in message.content:
+            if isinstance(part, Attachment) and part.modality not in kept:
+                media.append(part)
+                parts.append(f"[{part.filename or part.modality} attached below]")
+            else:
+                parts.append(part)
+        if media:
+            moved += [f"From {message.name}:", *media]
+            message = ToolMessage(
+                parts, tool_call_id=message.tool_call_id, name=message.name
+            )
+        sent.append(message)
+    if moved:
+        sent.append(UserMessage([_TOOL_MEDIA_NOTE, *moved]))
+    return sent
 
 
 def _to_litellm_tool(tool: Tool) -> Dict[str, Any]:
@@ -608,6 +660,10 @@ class LiteLLMWrapper(ModelBase, ABC):
         {"image", "document"}
     )
 
+    # Modalities the provider takes inside a tool result. Other tool-returned media goes
+    # in a user message after the tool results, since OpenAI's tool results are text only.
+    _TOOL_RESULT_MODALITIES: ClassVar[frozenset[Modality]] = frozenset()
+
     def __init__(
         self,
         model_name: str,
@@ -778,7 +834,10 @@ class LiteLLMWrapper(ModelBase, ABC):
             overloads narrow the return type from the `stream` literal.
         """
         start_time = time.time()
-        litellm_messages = [self._to_litellm_message(m) for m in messages]
+        litellm_messages = [
+            self._to_litellm_message(m)
+            for m in _move_tool_media(messages, self._TOOL_RESULT_MODALITIES)
+        ]
         merged = self._base_completion_kwargs()
 
         if response_format is not None:

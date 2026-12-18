@@ -3,7 +3,7 @@ import hashlib
 from copy import deepcopy
 
 import pytest
-from railtracks.llm import UserMessage
+from railtracks.llm import AssistantMessage, ToolCall, ToolMessage, UserMessage
 from railtracks.llm.message import Attachment
 
 # PNG magic bytes, then bytes whose base64 uses "+" and "/", which URL-safe base64 swaps.
@@ -150,3 +150,46 @@ class TestUserMessageRecord:
                 {"modality": "image", "type": "local", "info": png_path},
             ],
         }
+
+
+class TestToolAndAssistantRecord:
+    """#1348: a tool's or the assistant's attachments reach the event record too."""
+
+    def test_tool_result_with_an_attachment_records_its_parts(self):
+        image = Attachment.from_bytes(PNG_BYTES, filename="chart.png")
+        message = ToolMessage(["Sales:", image], tool_call_id="c1", name="chart")
+        sink = _Sink()
+
+        record = message.to_event_record(sink)
+
+        assert record["role"] == "tool"
+        assert record["content"]["identifier"] == "c1"
+        assert record["content"]["name"] == "chart"
+        text, media = record["content"]["result"]
+        assert text == {"type": "text", "text": "Sales:"}
+        assert media["type"] == "image"
+        assert media["sha256"] == PNG_SHA256
+        assert sink.saved == [(PNG_SHA256, len(PNG_BYTES), PNG_BYTES)]
+
+    def test_tool_result_without_attachments_matches_encode(self):
+        message = ToolMessage("18C", tool_call_id="c1", name="weather")
+        assert message.to_event_record(_Sink()) == message.encode()
+
+    def test_assistant_attachments_and_tool_calls_keep_their_order(self):
+        image = Attachment.from_bytes(PNG_BYTES, filename="chart.png")
+        call = ToolCall(identifier="c1", name="save", arguments={})
+        message = AssistantMessage(["Drawn.", image, call])
+
+        record = message.to_event_record(_Sink())
+
+        assert "text" not in record
+        text, media, recorded_call = record["content"]
+        assert text == {"type": "text", "text": "Drawn."}
+        assert media["sha256"] == PNG_SHA256
+        assert recorded_call == call
+
+    def test_assistant_without_attachments_matches_encode(self):
+        message = AssistantMessage(
+            ["Let me check.", ToolCall(identifier="c1", name="t", arguments={})]
+        )
+        assert message.to_event_record(_Sink()) == message.encode()
