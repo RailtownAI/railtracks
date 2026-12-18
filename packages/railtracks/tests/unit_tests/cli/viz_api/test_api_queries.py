@@ -1942,7 +1942,36 @@ def test_retries_that_run_out_keep_each_attempt_error(
     ]
 
 
-def test_attempt_whose_response_was_then_rejected_failed(
+def test_attempts_that_timed_out_before_a_retry_are_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``Timeout`` cancels the body, which then emits no outcome; the next
+    invocation ends that attempt."""
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    detail = _node_outcome(
+        TestClient(app),
+        tmp_path,
+        "Tool",
+        {"event_type": "node.invocation"},
+        {"event_type": "node.invocation"},
+        {"event_type": "node.response", "response": "In transit"},
+        {
+            "event_type": "node.destruction",
+            "status": "success",
+            "response": "In transit",
+        },
+    )
+
+    assert detail["status"] == "success"
+    assert _attempts(detail) == [
+        ("cancelled", None, 1.0),
+        ("cancelled", None, 1.0),
+        ("success", None, 1.0),
+    ]
+
+
+def test_attempt_that_timed_out_with_no_retry_ends_with_the_node(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
@@ -1951,17 +1980,15 @@ def test_attempt_whose_response_was_then_rejected_failed(
         TestClient(app),
         tmp_path,
         "Tool",
-        {"event_type": "node.response", "response": "draft"},
-        {"event_type": "node.failure", **_raised("VerifierRejectedError")},
-        {"event_type": "node.invocation"},
-        {"event_type": "node.response", "response": "final"},
-        {"event_type": "node.destruction", "status": "success", "response": "final"},
+        {
+            "event_type": "node.destruction",
+            "status": "failure",
+            **_raised("TimeoutError"),
+        },
     )
 
-    assert _attempts(detail) == [
-        ("failure", "VerifierRejectedError", 2.0),
-        ("success", None, 1.0),
-    ]
+    assert detail["error"]["name"] == "TimeoutError"
+    assert _attempts(detail) == [("cancelled", None, 1.0)]
 
 
 def test_attempt_with_no_outcome_yet_is_running(

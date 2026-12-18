@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from .models import (
+    AttemptStatus,
     Guardrail,
     LLMContent,
     LLMTrace,
@@ -170,18 +171,26 @@ def _row_to_attempt(row: dict[str, Any]) -> NodeAttempt:
         return NodeAttempt(
             started_at=row["started_at"],
             ended_at=row["ended_at"],
-            status=NodeStatus.FAILURE,
+            status=AttemptStatus.FAILURE,
             error=NodeError(
                 name=row["name"] or "Exception",
                 message=row["message"] or "",
                 traceback=row["traceback"],
             ),
         )
-    return NodeAttempt(
-        started_at=row["started_at"],
-        ended_at=row["ended_at"],
-        status=NodeStatus.SUCCESS if row["outcome"] else NodeStatus.RUNNING,
-    )
+    if row["outcome"] == "node.response":
+        return NodeAttempt(
+            started_at=row["started_at"],
+            ended_at=row["ended_at"],
+            status=AttemptStatus.SUCCESS,
+        )
+    if row["cut_off_at"] is not None:
+        return NodeAttempt(
+            started_at=row["started_at"],
+            ended_at=row["cut_off_at"],
+            status=AttemptStatus.CANCELLED,
+        )
+    return NodeAttempt(started_at=row["started_at"], status=AttemptStatus.RUNNING)
 
 
 def _latency(row: dict[str, Any]) -> float | None:

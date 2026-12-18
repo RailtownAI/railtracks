@@ -296,14 +296,20 @@ def list_node_attempts(
 ) -> list[dict[str, Any]]:
     """Each run of a node's body, in order, with the outcome that ended it.
 
-    An attempt is one ``node.invocation`` plus the ``node.response`` and
-    ``node.failure`` events after it and before the next invocation. The last of
-    those decides the attempt, so a response that a middleware then rejected
-    counts as a failure. Outcomes before the first invocation belong to no
-    attempt: they come from middleware that stopped the node before it ran.
+    An attempt is one ``node.invocation`` plus the ``node.response`` or
+    ``node.failure`` after it and before the next invocation. A body that was
+    cancelled, as by ``Timeout``, emits no outcome; ``cut_off_at`` is then when
+    the next attempt started or the node ended, and None while it still runs.
     """
     sql = """
-    WITH invocation AS (
+    WITH destruction AS (
+      SELECT MAX(timestamp) AS ended_at
+      FROM node
+      WHERE event_type = 'node.destruction'
+        AND scope_id = ?
+        AND parent_node_id = ?
+    ),
+    invocation AS (
       SELECT event_id,
              timestamp AS started_at,
              LEAD(timestamp) OVER (ORDER BY timestamp, event_id) AS next_started_at
@@ -329,18 +335,20 @@ def list_node_attempts(
            ARG_MAX(o.event_type,        (o.timestamp, o.event_id))     AS outcome,
            ARG_MAX(o.exception_name,    (o.timestamp, o.event_id))     AS name,
            ARG_MAX(o.exception_message, (o.timestamp, o.event_id))     AS message,
-           ARG_MAX(o.traceback,         (o.timestamp, o.event_id))     AS traceback
+           ARG_MAX(o.traceback,         (o.timestamp, o.event_id))     AS traceback,
+           EPOCH(COALESCE(i.next_started_at, d.ended_at))              AS cut_off_at
     FROM invocation i
+    CROSS JOIN destruction d
     LEFT JOIN outcome o
       ON o.timestamp >= i.started_at
      AND (i.next_started_at IS NULL OR o.timestamp < i.next_started_at)
-    GROUP BY i.event_id, i.started_at
+    GROUP BY i.event_id, i.started_at, i.next_started_at, d.ended_at
     ORDER BY i.started_at ASC, i.event_id ASC
     """
     return _rows(
         con,
         sql,
-        (session_id, node_id, session_id, node_id),
+        (session_id, node_id, session_id, node_id, session_id, node_id),
         label=f"list_node_attempts({node_id[:8]})",
     )
 

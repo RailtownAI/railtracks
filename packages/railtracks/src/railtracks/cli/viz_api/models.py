@@ -61,6 +61,19 @@ class NodeStatus(str, Enum):
     RUNNING = "running"
 
 
+class AttemptStatus(str, Enum):
+    """State of one run of a node's body; see :class:`NodeAttempt`.
+
+    ``cancelled`` is an attempt that ended with no outcome: a middleware such as
+    ``Timeout`` cancelled the body, and then either ran it again or ended the node.
+    """
+
+    SUCCESS = "success"
+    FAILURE = "failure"
+    RUNNING = "running"
+    CANCELLED = "cancelled"
+
+
 class LLMTraceSortField(str, Enum):
     """Sortable columns on ``GET /api/llm-traces``.
 
@@ -369,9 +382,8 @@ class TreeNode(BaseModel):
     latency_seconds: float = 0.0
     failed: bool = False
     #: How many times the node's body ran: one per ``node.invocation``. Above one
-    #: only when a middleware such as ``Retry`` ran it again after it raised, so
-    #: a node can have several and still not be ``failed``. Zero for a node
-    #: stopped before it ran.
+    #: only when a middleware such as ``Retry`` ran it again, so a node can have
+    #: several and still not be ``failed``. Zero for a node stopped before it ran.
     attempt_count: int = 0
     #: A Tool node that made decision requests; ``node_type`` stays "Tool".
     is_decision: bool = False
@@ -426,15 +438,16 @@ class NodeError(BaseModel):
 
 class NodeAttempt(BaseModel):
     """One run of a node's body, from its ``node.invocation`` to the outcome that
-    followed it: a ``node.response`` or a ``node.failure``."""
+    followed it: a ``node.response``, a ``node.failure``, or none when the body
+    was cancelled."""
 
     #: Epoch seconds.
     started_at: float
-    #: Epoch seconds; None when no outcome followed, as when the node is still
-    #: running or was cancelled mid-attempt.
+    #: Epoch seconds. For a cancelled attempt, when the next attempt started or
+    #: the node ended, so it includes any backoff before the retry. None only
+    #: while the attempt is running.
     ended_at: float | None = None
-    #: "running" when no outcome followed.
-    status: NodeStatus
+    status: AttemptStatus
     #: Set exactly when ``status`` is "failure". It is this attempt's own
     #: exception, which can differ from ``NodeDetail.error``: a ``Retry`` that
     #: runs out raises its own error over the last attempt's.
