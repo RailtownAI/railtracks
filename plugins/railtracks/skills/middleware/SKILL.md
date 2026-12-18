@@ -47,7 +47,7 @@ The user wants to add middleware to a railtracks node/agent: $ARGUMENTS
 ### 3. Ordering & composition
 - Two different things happen depending on middleware shape — know which one you're ordering:
   - **Input-transforming middleware** (`pre_llm`-style: mutates `message_history`/`schema`/`tools` before calling onward) — earlier entries in the list run first and hand their result to later entries. Put transformations before validations: `model_middleware=[ContextInjection(), my_guard]` so the guard sees the filled-in prompt, not the raw template.
-  - **Span-wrapping middleware** (retry, timing, logging that brackets a whole call) — the outermost entry sees the aggregate outcome; the innermost is what actually gets re-invoked on each attempt. `middleware=[Retry(3), log_after]` → the log fires once per retry attempt (it's inside the retry). `middleware=[log_after, Retry(3)]` → the log fires once, for the final outcome only (it's outside the retry). Pick based on whether you want per-attempt or per-call visibility.
+  - **Span-wrapping middleware** (retry, timing, logging that brackets a whole call) — the outermost entry sees the aggregate outcome; the innermost is what actually gets re-invoked on each attempt. On an agent, node-level retry needs `retry_on=(LLMRateLimitError, LLMTimeoutError)` to catch the agent's model errors, and each attempt re-runs the whole node, tool calls included; prefer `model_middleware=[Retry(3)]` for provider flakiness. `middleware=[Retry(3, retry_on=(LLMRateLimitError, LLMTimeoutError)), log_after]` → the log fires once per retry attempt (it's inside the retry). `middleware=[log_after, Retry(3, retry_on=(LLMRateLimitError, LLMTimeoutError))]` → the log fires once, for the final outcome only (it's outside the retry). Pick based on whether you want per-attempt or per-call visibility.
 - When `rt.couple`-ing middleware onto a node that already has some, the new list is outermost — it runs before the existing middleware, so it can't be placed inside an existing auth check or retry.
 
 ### 4. Naming & observability
@@ -119,13 +119,20 @@ except rt.guardrails.GuardrailBlockedError as e:
 ### Ordering a retry against a logger to control per-attempt vs. per-call visibility
 ```python
 import railtracks as rt
+from railtracks.exceptions import LLMRateLimitError, LLMTimeoutError
 
 @rt.post_node(name="print_after")
 async def log_result(result):
     print("Finished:", result)
     return result
 
-retry = rt.prebuilt.middleware.Retry(max_tries=3)
+# Node-level retry re-runs the whole agent, tool calls included. Prefer
+# `model_middleware=[Retry(3)]` for provider flakiness; pass the agent's own
+# errors in `retry_on` only when you need node-level logging or cleanup.
+retry = rt.prebuilt.middleware.Retry(
+    max_tries=3,
+    retry_on=(LLMRateLimitError, LLMTimeoutError),
+)
 
 PerAttemptLogging = rt.couple(Agent, middleware=[retry, log_result])   # logs every attempt
 PerCallLogging = rt.couple(Agent, middleware=[log_result, retry])     # logs only the final outcome
