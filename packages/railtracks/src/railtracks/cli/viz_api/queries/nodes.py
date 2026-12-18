@@ -32,6 +32,9 @@ def list_session_node_rows(
     middleware. ``failed`` is the outcome ``node.destruction`` reports, so a node
     that recovered from a failed attempt did not fail. A node with no destruction
     (still running, or cancelled) failed if any ``node.failure`` was seen.
+
+    ``attempt_count`` counts ``node.invocation`` events: a retrying middleware
+    emits one each time it runs the node's body again.
     """
     sql = """
     WITH creation AS (
@@ -42,7 +45,8 @@ def list_session_node_rows(
     invocation AS (
       SELECT parent_node_id                     AS node_id,
              MAX(spatial_parent_node_id)        AS parent_node_id,
-             MIN(timestamp)                     AS started_at
+             MIN(timestamp)                     AS started_at,
+             COUNT(*)                           AS attempt_count
       FROM node
       WHERE event_type = 'node.invocation' AND scope_id = ?
       GROUP BY parent_node_id
@@ -70,6 +74,7 @@ def list_session_node_rows(
            EPOCH(c.created_at)              AS created_at,
            EPOCH(i.started_at)              AS started_at,
            EPOCH(d.ended_at)                AS ended_at,
+           COALESCE(i.attempt_count, 0)     AS attempt_count,
            COALESCE(d.status = 'failure', f.node_id IS NOT NULL)
                                             AS failed
     FROM creation c
@@ -284,6 +289,60 @@ def get_node_error(
         label=f"get_node_error({node_id[:8]})",
     )
     return rows[0] if rows else None
+
+
+def list_node_attempts(
+    con: DuckDBPyConnection, session_id: str, node_id: str
+) -> list[dict[str, Any]]:
+    """Each run of a node's body, in order, with the outcome that ended it.
+
+    An attempt is one ``node.invocation`` plus the ``node.response`` and
+    ``node.failure`` events after it and before the next invocation. The last of
+    those decides the attempt, so a response that a middleware then rejected
+    counts as a failure. Outcomes before the first invocation belong to no
+    attempt: they come from middleware that stopped the node before it ran.
+    """
+    sql = """
+    WITH invocation AS (
+      SELECT event_id,
+             timestamp AS started_at,
+             LEAD(timestamp) OVER (ORDER BY timestamp, event_id) AS next_started_at
+      FROM node
+      WHERE event_type = 'node.invocation'
+        AND scope_id = ?
+        AND parent_node_id = ?
+    ),
+    outcome AS (
+      SELECT event_type,
+             timestamp,
+             event_id,
+             exception_name,
+             exception_message,
+             traceback
+      FROM node
+      WHERE event_type IN ('node.response', 'node.failure')
+        AND scope_id = ?
+        AND parent_node_id = ?
+    )
+    SELECT EPOCH(i.started_at)                                         AS started_at,
+           EPOCH(MAX(o.timestamp))                                     AS ended_at,
+           ARG_MAX(o.event_type,        (o.timestamp, o.event_id))     AS outcome,
+           ARG_MAX(o.exception_name,    (o.timestamp, o.event_id))     AS name,
+           ARG_MAX(o.exception_message, (o.timestamp, o.event_id))     AS message,
+           ARG_MAX(o.traceback,         (o.timestamp, o.event_id))     AS traceback
+    FROM invocation i
+    LEFT JOIN outcome o
+      ON o.timestamp >= i.started_at
+     AND (i.next_started_at IS NULL OR o.timestamp < i.next_started_at)
+    GROUP BY i.event_id, i.started_at
+    ORDER BY i.started_at ASC, i.event_id ASC
+    """
+    return _rows(
+        con,
+        sql,
+        (session_id, node_id, session_id, node_id),
+        label=f"list_node_attempts({node_id[:8]})",
+    )
 
 
 def get_agent_io(
