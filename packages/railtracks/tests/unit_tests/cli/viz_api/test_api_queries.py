@@ -13,7 +13,13 @@ import pytest
 from fastapi.testclient import TestClient
 from railtracks.cli.viz_api import queries
 from railtracks.cli.viz_api._logging import set_debug
-from railtracks.cli.viz_api.models import MiddlewareSortField, SortOrder
+from railtracks.cli.viz_api.models import (
+    GraphNode,
+    MiddlewareSortField,
+    NodeDetail,
+    NodeStatus,
+    SortOrder,
+)
 from railtracks.cli.viz_api.routes._common import get_query_or_404, get_query_or_none
 from railtracks.cli.viz_server import app
 from railtracks.observability.storage import EVENTS_DIR_ENV
@@ -1173,26 +1179,13 @@ def test_node_totals_include_decisions_keyed_by_their_node(tmp_path: Path) -> No
     assert totals[_DECISION_NODE]["model_name"] == "jev-1.13.0"
     assert totals[_DECISION_NODE]["model_provider"] == "TypeSafe"
     assert totals[_AGENT_NODE]["total_cost"] == pytest.approx(0.25)
-
-
-def test_get_decision_details(tmp_path: Path) -> None:
-    _write_events(
-        tmp_path, _DECISION_SESSION, *_decision_session_events(_DECISION_SESSION)
+    for node_id, expected in totals.items():
+        assert queries.list_llm_totals_by_node(
+            query.con, _DECISION_SESSION, node_id
+        ) == [expected]
+    assert (
+        queries.list_llm_totals_by_node(query.con, _DECISION_SESSION, "missing") == []
     )
-    query = queries.get_query(tmp_path)
-    assert query is not None
-
-    details = queries.get_decision_details(query.con, _DECISION_SESSION, _DECISION_NODE)
-    missing = queries.get_decision_details(query.con, _DECISION_SESSION, "other-node")
-
-    assert details == {
-        "model_name": "jev-1.13.0",
-        "provider": "TypeSafe",
-        "input_tokens": 296,
-        "output_tokens": 20,
-        "total_cost": pytest.approx(0.5),
-    }
-    assert missing is None
 
 
 def test_tool_node_detail_and_graph_show_decision_cost(
@@ -1548,7 +1541,8 @@ def test_node_blocked_by_its_own_middleware_nests_under_its_caller_as_failed(
     client = TestClient(app)
 
     tree = client.get(f"/api/v2/sessions/{_BLOCKED_SESSION}").json()["tree"]
-    edges = client.get(f"/api/v2/sessions/{_BLOCKED_SESSION}/graph").json()["edges"]
+    graph = client.get(f"/api/v2/sessions/{_BLOCKED_SESSION}/graph").json()
+    edges = graph["edges"]
 
     [orchestrator] = tree
     [worker] = orchestrator["children"]
@@ -1568,3 +1562,544 @@ def test_node_blocked_by_its_own_middleware_nests_under_its_caller_as_failed(
         "worker": "orchestrator",
         "judge": "worker",
     }
+    # worker's parent comes from its destruction alone, and still is not null.
+    entry_flags = {"orchestrator": True, "worker": False, "judge": False}
+    assert {n["node_id"]: n["is_entry_point"] for n in _flatten(tree)} == entry_flags
+    assert {n["id"]: n["is_entry_point"] for n in graph["nodes"]} == entry_flags
+
+
+_ENTRY_SESSION = "44444444-5555-6666-7777-888888888888"
+
+
+@pytest.mark.parametrize("entry_type", ["Tool", "Agent"])
+def test_tree_and_graph_flag_the_same_entry_point(
+    entry_type: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the entry point is flagged, whether a function node or an agent. A
+    tree root is not one when its parent is a node the tree drops, nor when
+    only its creation is recorded so far."""
+
+    def creation(node_id: str, node_type: str) -> dict[str, object]:
+        return _event(
+            f"node.creation-{node_id}",
+            "node.creation",
+            _ENTRY_SESSION,
+            {"node_id": node_id, "name": node_id, "node_type": node_type},
+        )
+
+    def invocation(node_id: str, parent: str | None) -> dict[str, object]:
+        return _event(
+            f"node.invocation-{node_id}",
+            "node.invocation",
+            _ENTRY_SESSION,
+            {
+                "parent_type": "node",
+                "parent_node_id": node_id,
+                "spatial_parent_type": "node",
+                "spatial_parent_node_id": parent,
+            },
+        )
+
+    _write_events(
+        tmp_path,
+        _ENTRY_SESSION,
+        _event(
+            "session.started",
+            "session.started",
+            _ENTRY_SESSION,
+            {"session_id": _ENTRY_SESSION},
+        ),
+        creation("entry", entry_type),
+        creation("helper", "Agent"),
+        creation("router", "Other"),
+        creation("routed", "Tool"),
+        creation("not_started", "Tool"),
+        invocation("entry", None),
+        invocation("helper", "entry"),
+        invocation("router", "entry"),
+        invocation("routed", "router"),
+    )
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+
+    tree = client.get(f"/api/v2/sessions/{_ENTRY_SESSION}").json()["tree"]
+    graph = client.get(f"/api/v2/sessions/{_ENTRY_SESSION}/graph").json()
+
+    # routed and not_started are tree roots too, for the reasons above.
+    assert sorted(n["node_id"] for n in tree) == ["entry", "not_started", "routed"]
+    tree_flags = {n["node_id"]: n["is_entry_point"] for n in _flatten(tree)}
+    assert tree_flags == {
+        "entry": True,
+        "helper": False,
+        "routed": False,
+        "not_started": False,
+    }
+    graph_flags = {n["id"]: n["is_entry_point"] for n in graph["nodes"]}
+    assert graph_flags == {**tree_flags, "router": False}
+    # not_started's edge has a null source too, but no caller was recorded.
+    root_edges = {e["target"] for e in graph["edges"] if e["source"] is None}
+    assert root_edges == {"entry", "not_started"}
+
+
+_BLOCKED_ENTRY_SESSION = "55555555-6666-7777-8888-999999999999"
+
+
+def test_entry_point_blocked_before_it_ran_is_still_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``@wrap_node`` guard on the entry point raises before it runs, so no
+    ``node.invocation`` is emitted and only its ``node.destruction`` records the
+    null parent."""
+    _write_events(
+        tmp_path,
+        _BLOCKED_ENTRY_SESSION,
+        _event(
+            "session.started",
+            "session.started",
+            _BLOCKED_ENTRY_SESSION,
+            {"session_id": _BLOCKED_ENTRY_SESSION},
+        ),
+        _event(
+            "node.creation-guarded",
+            "node.creation",
+            _BLOCKED_ENTRY_SESSION,
+            {"node_id": "guarded", "name": "guarded", "node_type": "Agent"},
+        ),
+        _event(
+            "node.destruction-guarded",
+            "node.destruction",
+            _BLOCKED_ENTRY_SESSION,
+            {
+                "parent_type": "node",
+                "parent_node_id": "guarded",
+                "spatial_parent_type": "node",
+                "spatial_parent_node_id": None,
+                "status": "failure",
+            },
+        ),
+    )
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+
+    tree = client.get(f"/api/v2/sessions/{_BLOCKED_ENTRY_SESSION}").json()["tree"]
+    graph = client.get(f"/api/v2/sessions/{_BLOCKED_ENTRY_SESSION}/graph").json()
+
+    [guarded] = tree
+    assert (guarded["node_id"], guarded["failed"], guarded["is_entry_point"]) == (
+        "guarded",
+        True,
+        True,
+    )
+    [graph_node] = graph["nodes"]
+    assert (graph_node["id"], graph_node["is_entry_point"]) == ("guarded", True)
+
+
+_ERROR_SESSION = "66666666-6666-4666-8666-666666666666"
+
+
+def _raised(name: str) -> dict[str, object]:
+    return {
+        "exception_name": name,
+        "exception_message": f"{name} message",
+        "traceback": f"{name} traceback",
+    }
+
+
+def _node_outcome(
+    client: TestClient, tmp_path: Path, node_type: str, *outcome: dict[str, object]
+) -> dict[str, object]:
+    """Seed one node that ends with the ``outcome`` events, one second apart, and
+    return its detail once the tree and the graph agree with its status."""
+    root = {
+        "parent_type": "node",
+        "parent_node_id": "node",
+        "spatial_parent_type": "node",
+        "spatial_parent_node_id": None,
+    }
+    _write_events(
+        tmp_path,
+        _ERROR_SESSION,
+        _event(
+            "session.started",
+            "session.started",
+            _ERROR_SESSION,
+            {"session_id": _ERROR_SESSION},
+        ),
+        _event(
+            "node.creation",
+            "node.creation",
+            _ERROR_SESSION,
+            {"node_id": "node", "name": "node", "node_type": node_type},
+        ),
+        _event(
+            "node.invocation",
+            "node.invocation",
+            _ERROR_SESSION,
+            {**root, "args": [], "kwargs": {}},
+        ),
+        *(
+            _event(
+                f"outcome-{second}",
+                str(event["event_type"]),
+                _ERROR_SESSION,
+                {**root, **{k: v for k, v in event.items() if k != "event_type"}},
+                stamp=f"2026-01-01T00:00:0{second}+00:00",
+            )
+            for second, event in enumerate(outcome, start=1)
+        ),
+    )
+    session_url = f"/api/v2/sessions/{_ERROR_SESSION}"
+    detail = client.get(f"{session_url}/nodes/node").json()
+    [tree_node] = client.get(session_url).json()["tree"]
+    [graph_node] = client.get(f"{session_url}/graph").json()["nodes"]
+    assert graph_node["status"] == detail["status"]
+    assert tree_node["failed"] == (detail["status"] == "failure")
+    return detail
+
+
+@pytest.mark.parametrize("node_type", ["Agent", "Tool"])
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        pytest.param(
+            [
+                {"event_type": "node.failure", **_raised("ValueError")},
+                {
+                    "event_type": "node.destruction",
+                    "status": "failure",
+                    **_raised("ValueError"),
+                },
+            ],
+            "ValueError",
+            id="raised",
+        ),
+        pytest.param(
+            [
+                {"event_type": "node.failure", **_raised("ValueError")},
+                {
+                    "event_type": "node.destruction",
+                    "status": "failure",
+                    **_raised("RuntimeError"),
+                },
+            ],
+            "RuntimeError",
+            id="middleware-changed-the-exception",
+        ),
+        pytest.param(
+            [
+                {
+                    "event_type": "node.destruction",
+                    "status": "failure",
+                    **_raised("VerifierRejectedError"),
+                },
+            ],
+            "VerifierRejectedError",
+            id="stopped-before-it-ran",
+        ),
+        pytest.param(
+            [
+                {"event_type": "node.failure", **_raised("ValueError")},
+                {"event_type": "node.failure", **_raised("KeyError")},
+            ],
+            "KeyError",
+            id="cancelled-during-a-retry",
+        ),
+    ],
+)
+def test_failed_node_detail_has_the_exception_that_ended_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    node_type: str,
+    outcome: list[dict[str, object]],
+    expected: str,
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    detail = _node_outcome(TestClient(app), tmp_path, node_type, *outcome)
+
+    assert detail["status"] == "failure"
+    assert detail["error"] == {
+        "name": expected,
+        "message": f"{expected} message",
+        "traceback": f"{expected} traceback",
+    }
+    assert detail["tool_output"] is None
+
+
+def test_node_that_recovered_on_a_retry_is_a_success_without_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    detail = _node_outcome(
+        TestClient(app),
+        tmp_path,
+        "Tool",
+        {"event_type": "node.failure", **_raised("ValueError")},
+        {"event_type": "node.response", "response": 19.99},
+        {"event_type": "node.destruction", "status": "success", "response": 19.99},
+    )
+
+    assert (detail["status"], detail["error"]) == ("success", None)
+    assert detail["tool_output"] == 19.99
+
+
+def test_tool_that_returns_an_error_shaped_dict_has_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    response = {"type": "InventoryStatus", "message": "X-42 is in stock"}
+
+    detail = _node_outcome(
+        TestClient(app),
+        tmp_path,
+        "Tool",
+        {"event_type": "node.response", "response": response},
+        {"event_type": "node.destruction", "status": "success", "response": response},
+    )
+
+    assert (detail["status"], detail["error"]) == ("success", None)
+    assert detail["tool_output"] == response
+
+
+_COST_SESSION = "33333333-3333-4333-8333-333333333333"
+_IDLE_SESSION = "44444444-4444-4444-8444-444444444444"
+
+
+def _costed_session_events(
+    session_id: str, costs: list[float | None], *, failed_calls: int = 0
+) -> list[dict[str, object]]:
+    """A session whose one Agent node got a response per entry in ``costs``."""
+    template = _llm_session_events(session_id, _AGENT_NODE, "llm", total_cost=None)
+    events = [e for e in template if e["event_type"] != "llm.response"]
+    for i, cost in enumerate(costs):
+        [response] = [
+            e
+            for e in _llm_session_events(session_id, _AGENT_NODE, "llm", cost)
+            if e["event_type"] == "llm.response"
+        ]
+        events.append({**response, "event_id": f"response-{session_id}-{i}"})
+    for i in range(failed_calls):
+        [failure] = [
+            e
+            for e in _llm_failure_session_events(session_id, _AGENT_NODE, "llm")
+            if e["event_type"] == "llm.failure"
+        ]
+        events.append({**failure, "event_id": f"failure-{session_id}-{i}"})
+    return events
+
+
+@pytest.mark.parametrize(
+    ("costs", "failed_calls", "total_cost", "unpriced_calls"),
+    [
+        pytest.param([0.05, 0.01], 0, 0.06, 0, id="all-priced"),
+        pytest.param([0.05, None], 0, 0.05, 1, id="partly-priced"),
+        pytest.param([None, None], 0, None, 2, id="none-priced"),
+        pytest.param([0.0], 0, 0.0, 0, id="free"),
+        pytest.param([0.0, None], 0, None, 1, id="free-and-unpriced"),
+        pytest.param([0.05], 1, 0.05, 0, id="priced-and-failed"),
+        pytest.param([None], 1, None, 1, id="unpriced-and-failed"),
+        pytest.param([], 1, 0.0, 0, id="only-failed"),
+        pytest.param([], 0, 0.0, 0, id="no-calls"),
+    ],
+)
+def test_every_summed_cost_reports_its_unpriced_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    costs: list[float | None],
+    failed_calls: int,
+    total_cost: float | None,
+    unpriced_calls: int,
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    _write_events(
+        tmp_path,
+        _COST_SESSION,
+        *_costed_session_events(_COST_SESSION, costs, failed_calls=failed_calls),
+    )
+    client = TestClient(app)
+    session_url = f"/api/v2/sessions/{_COST_SESSION}"
+
+    payloads = {
+        "session row": client.get("/api/v2/sessions").json()["rows"][0],
+        "session detail": client.get(session_url).json(),
+        "graph node": client.get(f"{session_url}/graph").json()["nodes"][0],
+        "node detail": client.get(f"{session_url}/nodes/{_AGENT_NODE}").json(),
+        "session stats": client.get("/api/v2/sessions/stats").json(),
+        "trace stats": client.get("/api/v2/llm-traces/stats").json(),
+    }
+
+    expected = (
+        None if total_cost is None else pytest.approx(total_cost),
+        unpriced_calls,
+    )
+    assert {
+        name: (body["total_cost"], body["unpriced_calls"])
+        for name, body in payloads.items()
+    } == dict.fromkeys(payloads, expected)
+
+
+def test_session_stats_stay_null_next_to_a_session_with_no_calls(
+    tmp_path: Path,
+) -> None:
+    """The idle session's 0.0 must not turn an unknown total into $0.00."""
+    for session_id, costs in ((_COST_SESSION, [None]), (_IDLE_SESSION, [])):
+        _write_events(tmp_path, session_id, *_costed_session_events(session_id, costs))
+    query = queries.get_query(tmp_path)
+    assert query is not None
+
+    stats = queries.get_session_stats(query.con)
+
+    assert stats["total_runs"] == 2
+    assert stats["total_cost"] is None
+    assert stats["unpriced_calls"] == 1
+
+
+def test_stats_are_zero_when_no_session_matches(tmp_path: Path) -> None:
+    _write_events(
+        tmp_path, _COST_SESSION, *_costed_session_events(_COST_SESSION, [0.05])
+    )
+    query = queries.get_query(tmp_path)
+    assert query is not None
+
+    for stats in (
+        queries.get_session_stats(query.con, flow_names=["missing"]),
+        queries.get_llm_trace_stats(query.con, flow_names=["missing"]),
+    ):
+        assert stats["total_cost"] == 0.0
+        assert stats["unpriced_calls"] == 0
+
+
+def test_unpriced_decisions_count_next_to_priced_llm_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = _decision_session_events(_DECISION_SESSION, with_llm=True)
+    for event in events:
+        if event["event_type"] == "decision.response":
+            event["payload"]["total_cost"] = None  # type: ignore[index]
+    _write_events(tmp_path, _DECISION_SESSION, *events)
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+    session_url = f"/api/v2/sessions/{_DECISION_SESSION}"
+
+    session = client.get(session_url).json()
+    decision_node = client.get(f"{session_url}/nodes/{_DECISION_NODE}").json()
+    agent_node = client.get(f"{session_url}/nodes/{_AGENT_NODE}").json()
+
+    assert (session["total_cost"], session["unpriced_calls"]) == (0.25, 1)
+    assert (decision_node["total_cost"], decision_node["unpriced_calls"]) == (None, 1)
+    assert (agent_node["total_cost"], agent_node["unpriced_calls"]) == (0.25, 0)
+
+
+def test_responses_sharing_a_timestamp_give_one_row_per_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tied last responses must not duplicate the node, or the graph and the
+    drawer can each pick a different one."""
+    events = _costed_session_events(_COST_SESSION, [0.05, 0.01])
+    responses = [e for e in events if e["event_type"] == "llm.response"]
+    for response, model in zip(responses, ("model-a", "model-b"), strict=True):
+        response["payload"] = {
+            **response["payload"],  # type: ignore[dict-item]
+            "reported_model_name": model,
+            "output": {"role": "assistant", "content": f"from {model}"},
+        }
+    _write_events(tmp_path, _COST_SESSION, *events)
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+    session_url = f"/api/v2/sessions/{_COST_SESSION}"
+
+    query = queries.get_query(tmp_path)
+    assert query is not None
+    rows = queries.list_llm_totals_by_node(query.con, _COST_SESSION)
+    [graph_node] = client.get(f"{session_url}/graph").json()["nodes"]
+    detail = client.get(f"{session_url}/nodes/{_AGENT_NODE}").json()
+
+    assert len(rows) == 1
+    assert rows[0]["total_cost"] == pytest.approx(0.06)
+    assert graph_node["model_name"] == detail["model_name"] == "model-b"
+    assert detail["output"]["content"] == "from model-b"
+
+
+def test_model_fields_of_tied_responses_come_from_one_response(tmp_path: Path) -> None:
+    """The last response reports no model name, so a query that picks each field
+    on its own would pair the other response's model with this one's provider."""
+    events = _costed_session_events(_COST_SESSION, [0.05, 0.01])
+    responses = [e for e in events if e["event_type"] == "llm.response"]
+    models = [("openai", "model-a", "model-a"), ("anthropic", "model-b", None)]
+    for response, (provider, model, reported) in zip(responses, models, strict=True):
+        response["payload"] = {
+            **response["payload"],  # type: ignore[dict-item]
+            "parent_llm_type_id": f"llm-{model}",
+            "reported_model_name": reported,
+        }
+        events.append(
+            _event(
+                f"creation-{model}",
+                "llm.creation",
+                _COST_SESSION,
+                {
+                    "llm_id": f"llm-{model}",
+                    "model_provider": provider,
+                    "model_name": model,
+                },
+            )
+        )
+    _write_events(tmp_path, _COST_SESSION, *events)
+
+    query = queries.get_query(tmp_path)
+    assert query is not None
+    [row] = queries.list_llm_totals_by_node(query.con, _COST_SESSION)
+
+    assert (row["model_name"], row["model_provider"]) == ("model-b", "anthropic")
+
+
+@pytest.mark.parametrize(
+    ("order", "expected"),
+    [("asc", [0.0, 0.01, 0.05, None]), ("desc", [0.05, 0.01, 0.0, None])],
+)
+def test_unpriced_traces_sort_last_by_cost(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    order: str,
+    expected: list[float | None],
+) -> None:
+    """An unknown cost is not $0.00; the failed call is, and sorts as such."""
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    _write_events(
+        tmp_path,
+        _COST_SESSION,
+        *_costed_session_events(_COST_SESSION, [0.05, None, 0.01], failed_calls=1),
+    )
+
+    page = (
+        TestClient(app)
+        .get("/api/v2/llm-traces", params={"sort_by": "cost", "order": order})
+        .json()
+    )
+
+    assert [row["total_cost"] for row in page["rows"]] == expected
+
+
+@pytest.mark.parametrize("model", [GraphNode, NodeDetail])
+def test_node_status_is_a_required_node_status(model: type) -> None:
+    field = model.model_fields["status"]
+    assert field.annotation is NodeStatus
+    assert field.is_required()
+
+
+def test_node_detail_for_an_unknown_node_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_events(
+        tmp_path,
+        _DECISION_SESSION,
+        *_decision_session_events(_DECISION_SESSION, with_llm=True),
+    )
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    response = TestClient(app).get(
+        f"/api/v2/sessions/{_DECISION_SESSION}/nodes/no-such-node"
+    )
+
+    assert response.status_code == 404

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 import logging
 import mimetypes
 import threading
 import time
+import wave
 from abc import ABC
 from json import JSONDecodeError
 from typing import (
@@ -18,6 +21,8 @@ from typing import (
     Iterable,
     List,
     Literal,
+    Mapping,
+    Sequence,
     Tuple,
     Type,
     TypeVar,
@@ -42,18 +47,27 @@ from .._exceptions import (
     ProviderTimeoutError,
     RetryError,
 )
-from ..content import ToolCall, ToolCalls
+from ..attachment_formats import detect_mime
+from ..content import ToolCall
 from ..history import MessageHistory
 from ..message import (
     AssistantMessage,
     Attachment,
+    ContentPart,
     Message,
     Modality,
+    Role,
     ToolMessage,
-    UserMessage,
+    content_text,
 )
 from ..model import ModelBase
-from ..response import INCOMPLETE_FINISH_REASONS, MessageInfo, Response
+from ..response import (
+    INCOMPLETE_FINISH_REASONS,
+    MediaChunk,
+    MessageInfo,
+    Response,
+    StreamItem,
+)
 from ..retries import RetryApproach
 from ..tools import Tool
 from ..tools.parameters import Parameter
@@ -217,6 +231,17 @@ _INPUT_AUDIO_FORMATS = {
 }
 
 
+# OpenAI's output `audio.format` names; `pcm16` is headerless 16-bit PCM, the format it streams.
+_OUTPUT_AUDIO_MIME_TYPES = {
+    "wav": "audio/wav",
+    "mp3": "audio/mpeg",
+    "flac": "audio/flac",
+    "opus": "audio/opus",
+    "aac": "audio/aac",
+    "pcm16": "audio/pcm",
+}
+
+
 def _image_part(attachment: Attachment) -> Dict[str, Any]:
     return {
         "type": "image_url",
@@ -331,6 +356,131 @@ def _reply_text(content: str | None, finish_reason: str | None) -> str | None:
     return content
 
 
+def _turn_content(
+    text: str | None,
+    finish_reason: str | None,
+    *,
+    media: Sequence[Attachment] = (),
+    transcript: str = "",
+    calls: Sequence[ToolCall] = (),
+) -> List[ContentPart] | str | None:
+    """The content of an assistant turn: its text, then any media, then any tool calls.
+
+    A reply with audio and no text of its own takes the audio's transcript as its text.
+
+    Args:
+        text: The text the model returned, if any.
+        finish_reason: The `finish_reason` litellm reported for the turn, if any.
+        media: The audio and images the model returned.
+        transcript: The transcript of the returned audio.
+        calls: The tool calls the model made.
+
+    Returns:
+        The parts of the turn, or the reply text alone (see `_reply_text`) when the turn
+        holds no media and no tool calls.
+    """
+    spoken = transcript if transcript and not text else text
+    if not media and not calls:
+        return _reply_text(spoken, finish_reason)
+    return [*([spoken] if spoken else []), *media, *calls]
+
+
+def _sent_parts(msg: Message) -> Sequence[ContentPart]:
+    """The parts of a message to send to the provider.
+
+    A model's own audio and images are left out of an assistant turn, since chat APIs
+    such as OpenAI's and Anthropic's reject media there. Its text, which holds the
+    audio transcript, still goes.
+    """
+    parts = cast(Sequence[ContentPart], msg.content)
+    if msg.role != Role.assistant:
+        return parts
+    return [part for part in parts if not isinstance(part, Attachment)]
+
+
+def _field(source: Any, name: str) -> Any:
+    """Read `name` from a litellm object, or from the dict litellm passes in its place."""
+    if isinstance(source, Mapping):
+        return source.get(name)
+    return getattr(source, name, None)
+
+
+def _image_attachments(images: Iterable[Any] | None) -> List[Attachment]:
+    """Turn litellm's `images` list into attachments.
+
+    Only data URIs and remote URLs are taken, so a model's reply can never make
+    railtracks read a local file; anything else is skipped with a warning.
+    """
+    attachments: List[Attachment] = []
+    for item in images or ():
+        image_url = _field(item, "image_url")
+        url = image_url if isinstance(image_url, str) else _field(image_url, "url")
+        try:
+            if not isinstance(url, str) or not url:
+                raise ValueError("The image has no URL.")
+            attachments.append(
+                Attachment(url) if url.startswith("data:") else Attachment.from_url(url)
+            )
+        except ValueError as e:
+            logger.warning("Skipping an image the model returned: %r", e)
+    return attachments
+
+
+def _clip_mime(data: bytes, requested_mime: str | None) -> str:
+    """The audio type of a clip whose first bytes are `data`.
+
+    A requested type names the clip, except `pcm16` or none, where a header in the bytes
+    wins, since some providers send WAV for `pcm16`. Only an audio header counts, since PCM
+    samples can match another format's magic bytes (`00 00 01 00` also starts an `.ico`).
+    """
+    if requested_mime not in (None, "audio/pcm"):
+        return requested_mime
+    detected = detect_mime(data)
+    return detected if detected and detected.startswith("audio/") else "audio/pcm"
+
+
+def _decode_audio(encoded: Any) -> bytes:
+    """Decode the base64 audio litellm hands over; missing or malformed data gives no bytes.
+
+    Malformed audio is skipped with a warning rather than failing a turn whose text is fine.
+    """
+    if not encoded:
+        return b""
+    try:
+        return base64.b64decode(encoded)
+    except (TypeError, ValueError) as e:
+        logger.warning("Skipping audio the model returned: %r", e)
+        return b""
+
+
+# OpenAI and Gemini send `pcm16` audio as 24 kHz mono 16-bit samples.
+_PCM16_RATE = 24_000
+
+
+def _pcm16_to_wav(pcm: bytes) -> bytes:
+    """Wrap headerless `pcm16` samples in a WAV header, dropping a trailing half sample."""
+    pcm = pcm[: len(pcm) - len(pcm) % 2]
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(_PCM16_RATE)
+        wav.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def _audio_attachment(data: bytes, requested_mime: str | None) -> Attachment:
+    """Wrap a whole returned clip as one attachment.
+
+    Requested headerless `pcm16` becomes WAV, since few players or models read raw PCM;
+    other headerless audio stays raw, since its sample rate is unknown.
+    """
+    mime = _clip_mime(data, requested_mime)
+    if mime == requested_mime == "audio/pcm":
+        return Attachment.from_bytes(_pcm16_to_wav(data), mime_type="audio/wav")
+    return Attachment.from_bytes(data, mime_type=mime)
+
+
 def _check_structured_finish(finish_reason: str | None) -> None:
     """Raise when a structured reply ended early, since its JSON is likely incomplete.
 
@@ -360,6 +510,58 @@ def _echo_reasoning(base: Dict[str, Any], msg: Message) -> None:
         base["thinking_blocks"] = msg.thinking_blocks
     if msg.reasoning_content is not None:
         base["reasoning_content"] = msg.reasoning_content
+
+
+class _StreamedMedia:
+    """Collects the audio and images a stream returns, delta by delta.
+
+    With `keep=False` it ignores every delta, for a reply that cannot hold media.
+    """
+
+    def __init__(self, audio_mime: str | None, *, keep: bool = True) -> None:
+        self._keep = keep
+        self._requested_mime = audio_mime
+        self._audio_mime = audio_mime or "audio/pcm"
+        self._audio = bytearray()
+        self._images: List[Attachment] = []
+        self.spoken = ""
+
+    def feed(self, delta: Any, *, speak: bool = True) -> List[str | MediaChunk]:
+        """Record the media in one stream delta and return what to yield.
+
+        An audio transcript is the reply's text, so it is yielded as `str` chunks and kept in
+        `spoken`, unless `speak` is False because the model already wrote text.
+        """
+        items: List[str | MediaChunk] = []
+        if not self._keep:
+            return items
+        audio = _field(delta, "audio")
+        if audio is not None:
+            transcript = _field(audio, "transcript") or ""
+            if transcript and speak:
+                self.spoken += transcript
+                items.append(transcript)
+            data = _decode_audio(_field(audio, "data"))
+            if data:
+                if not self._audio:
+                    self._audio_mime = _clip_mime(data, self._requested_mime)
+                self._audio += data
+                items.append(MediaChunk(data=data, mime_type=self._audio_mime))
+        for image in _image_attachments(_field(delta, "images")):
+            self._images.append(image)
+            # A URL image has no bytes to stream; the final `Response` still holds it.
+            if image.data is not None and image.mime_type is not None:
+                items.append(MediaChunk(data=image.data, mime_type=image.mime_type))
+        return items
+
+    @property
+    def attachments(self) -> List[Attachment]:
+        """The whole turn's media: the audio as one attachment, then the images."""
+        audio = bytes(self._audio)
+        return [
+            *([_audio_attachment(audio, self._requested_mime)] if audio else []),
+            *self._images,
+        ]
 
 
 class StreamedToolCall(BaseModel):
@@ -615,11 +817,33 @@ class LiteLLMWrapper(ModelBase, ABC):
             completion_time = time.time() - start_time
             return completion, completion_time
 
+    def _output_audio_mime(self) -> str | None:
+        """The MIME type of the audio this model was asked to return, from its `audio` option.
+
+        None for a format railtracks does not know, so the audio's type is sniffed instead.
+        """
+        audio = self._extra_completion_kwargs.get("audio")
+        audio_format = audio.get("format") if isinstance(audio, Mapping) else None
+        if not isinstance(audio_format, str):
+            return None
+        return _OUTPUT_AUDIO_MIME_TYPES.get(audio_format.strip().lower())
+
+    def _output_media(self, message: Any) -> Tuple[List[Attachment], str]:
+        """Read the audio and images on a litellm message, with the audio's transcript."""
+        media = _image_attachments(_field(message, "images"))
+        audio = _field(message, "audio")
+        if audio is None:
+            return media, ""
+        data = _decode_audio(_field(audio, "data"))
+        if data:
+            media.insert(0, _audio_attachment(data, self._output_audio_mime()))
+        return media, _field(audio, "transcript") or ""
+
     # ================ START Streaming Handlers ===============
     async def _bridge_sync_stream(
         self,
-        make_stream: Callable[[], Generator[str | Response, None, Response]],
-    ) -> AsyncGenerator[str | Response, None]:
+        make_stream: Callable[[], Generator[StreamItem, None, Response]],
+    ) -> AsyncGenerator[StreamItem, None]:
         """
         Run a *blocking* sync stream on a dedicated worker thread and surface its items as an
         async generator, without blocking the event loop.
@@ -633,11 +857,11 @@ class LiteLLMWrapper(ModelBase, ABC):
 
         Args:
             make_stream: A zero-arg factory (run *on the worker thread*) that opens the request
-                and returns the sync `_stream_handler_base` generator of `str` chunks followed
-                by a final `Response`.
+                and returns the sync `_stream_handler_base` generator of `str` and
+                `MediaChunk` items followed by a final `Response`.
 
         Yields:
-            str | Response: `str` chunks as they arrive, then the terminal `Response`.
+            StreamItem: chunks as they arrive, then the terminal `Response`.
         """
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[Any] = asyncio.Queue()
@@ -653,7 +877,7 @@ class LiteLLMWrapper(ModelBase, ABC):
                     break
                 if isinstance(item, BaseException):
                     raise item
-                yield cast("str | Response", item)
+                yield cast(StreamItem, item)
         finally:
             # On early break, signal the worker to stop and retrieve its result so a late
             # failure isn't reported as "exception never retrieved" (via the helper, since a
@@ -666,7 +890,7 @@ class LiteLLMWrapper(ModelBase, ABC):
 
     @staticmethod
     def _pump_sync_stream(
-        make_stream: Callable[[], Generator[str | Response, None, Response]],
+        make_stream: Callable[[], Generator[StreamItem, None, Response]],
         loop: asyncio.AbstractEventLoop,
         queue: asyncio.Queue[Any],
         stop: threading.Event,
@@ -699,12 +923,14 @@ class LiteLLMWrapper(ModelBase, ABC):
         raw: CustomStreamWrapper,
         start_time: float,
         output_schema: Type[_TBaseModel] | None = None,
-    ) -> Generator[Response | str, None, Response]:
-        """
-        Intercepts the given stream wrapper and provides a new generator.
-        The generator should iterate and provide strings culminating in the last response being a Response object
+    ) -> Generator[StreamItem, None, Response]:
+        """Turn a litellm stream into railtracks stream items.
 
+        Yields each text delta as a `str` and each piece of audio or image output as a
+        `MediaChunk`, then one final `Response` holding the whole turn, media included.
         """
+        # Structured output is a pydantic model, which holds no media.
+        media = _StreamedMedia(self._output_audio_mime(), keep=output_schema is None)
         accumulated_content = ""
         # Accumulate the human-readable reasoning text here; the signed `thinking_blocks`
         # are reassembled from the raw chunks after the stream drains (see below).
@@ -741,11 +967,6 @@ class LiteLLMWrapper(ModelBase, ABC):
 
             choice = chunk.choices[0]
 
-            if self._is_stream_finished(choice):
-                stream_finished = True
-                finish_reason = choice.finish_reason
-                continue
-
             reasoning_delta = getattr(choice.delta, "reasoning_content", None)
             if reasoning_delta:
                 accumulated_reasoning += reasoning_delta
@@ -760,10 +981,18 @@ class LiteLLMWrapper(ModelBase, ABC):
                         call, active_tool_calls, completed_tool_calls
                     )
 
-            elif choice.delta.content:
+            # A delta can carry text beside tool calls, so it is read either way.
+            if choice.delta.content:
                 content = self._handle_content_delta(choice.delta.content)
                 accumulated_content += content
                 yield content
+
+            yield from media.feed(choice.delta, speak=not accumulated_content)
+
+            # Some providers put the last delta on the chunk that ends the turn.
+            if self._is_stream_finished(choice):
+                stream_finished = True
+                finish_reason = choice.finish_reason
 
         # Finalize outside the loop so a stream that ends without a `finish_reason` chunk
         # still reports the calls it accumulated instead of silently dropping them.
@@ -780,14 +1009,16 @@ class LiteLLMWrapper(ModelBase, ABC):
         )
 
         _log_incomplete_finish(finish_reason, self._model_name)
+        # The reply's text is exactly what streamed: any transcript spoken before the text.
         r = self._prepare_response(
-            accumulated_content=accumulated_content,
+            accumulated_content=media.spoken + accumulated_content,
             tools=tools,
             output_schema=output_schema,
             message_info=message_info,
             reasoning_content=accumulated_reasoning or None,
             thinking_blocks=thinking_blocks,
             finish_reason=finish_reason,
+            media=media.attachments,
         )
 
         yield r
@@ -825,13 +1056,15 @@ class LiteLLMWrapper(ModelBase, ABC):
         reasoning_content: str | None = None,
         thinking_blocks: list[dict] | None = None,
         finish_reason: str | None = None,
-    ):
+        media: Sequence[Attachment] = (),
+    ) -> Response:
         """
-        From the provided content, creates a completes a response object dyanmically.
+        Build the final `Response` from what a stream accumulated.
 
         This function handles the normalization of the different response `content` types.
         Any `reasoning_content`/`thinking_blocks` accumulated from the stream are attached
-        to the built assistant message. A plain reply with no text whose `finish_reason`
+        to the built assistant message, and any audio and images become parts of it, as on
+        the non-streaming paths. A plain reply with no text or media whose `finish_reason`
         shows it ended early gets `None` content, as the non-streaming paths do, and a
         structured one raises `ModelError` instead of failing to parse.
         """
@@ -842,15 +1075,17 @@ class LiteLLMWrapper(ModelBase, ABC):
             _check_structured_finish(finish_reason)
             structured_response = output_schema(**json.loads(accumulated_content))
 
+        message: AssistantMessage[Any]
         if structured_response is not None:
             message = AssistantMessage(content=structured_response)
-        elif len(tools) > 0:
-            message = AssistantMessage(
-                content=ToolCalls(tools, text=accumulated_content or None)
-            )
         else:
             message = AssistantMessage(
-                content=_reply_text(accumulated_content, finish_reason)
+                content=_turn_content(
+                    accumulated_content,
+                    finish_reason,
+                    media=media,
+                    calls=tools,
+                )
             )
 
         message.reasoning_content = reasoning_content
@@ -936,12 +1171,14 @@ class LiteLLMWrapper(ModelBase, ABC):
 
     # ================ START Per-call Streaming LLM calls ===============
     # These implement the ModelBase._astream_* extension points. Each one requests a streamed
-    # response and returns an async generator yielding `str` chunks followed by a single final
-    # `Response`. They ride litellm's synchronous `completion(stream=True)` API, bridged onto the
+    # response and returns an async generator yielding `str` and `MediaChunk` items followed by
+    # a single final `Response`. They ride litellm's synchronous `completion(stream=True)` API, bridged onto the
     # event loop by `_bridge_sync_stream` (a dedicated worker thread), so the loop never blocks.
 
-    async def _astream_chat(self, messages: MessageHistory):
-        def _open() -> Generator[str | Response, None, Response]:
+    async def _astream_chat(
+        self, messages: MessageHistory
+    ) -> AsyncGenerator[StreamItem, None]:
+        def _open() -> Generator[StreamItem, None, Response]:
             raw, start_time = self._invoke(messages, stream=True)
             assert isinstance(raw, CustomStreamWrapper), (
                 f"did not return streamed response, instead {type(raw)}"
@@ -953,8 +1190,8 @@ class LiteLLMWrapper(ModelBase, ABC):
 
     async def _astream_chat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
-    ):
-        def _open() -> Generator[str | Response, None, Response]:
+    ) -> AsyncGenerator[StreamItem, None]:
+        def _open() -> Generator[StreamItem, None, Response]:
             raw, start_time = self._invoke(messages, tools=tools, stream=True)
             assert isinstance(raw, CustomStreamWrapper), (
                 f"did not return streamed response, instead {type(raw)}"
@@ -966,8 +1203,8 @@ class LiteLLMWrapper(ModelBase, ABC):
 
     async def _astream_structured(
         self, messages: MessageHistory, schema: Type[BaseModel]
-    ):
-        def _open() -> Generator[str | Response, None, Response]:
+    ) -> AsyncGenerator[StreamItem, None]:
+        def _open() -> Generator[StreamItem, None, Response]:
             raw, start_time = self._invoke(
                 messages, response_format=schema, stream=True
             )
@@ -1000,8 +1237,16 @@ class LiteLLMWrapper(ModelBase, ABC):
         finish_reason = raw.choices[0].finish_reason
         info.finish_reason = finish_reason
         _log_incomplete_finish(finish_reason, self._model_name)
+        media, transcript = self._output_media(message)
         assistant_msg = _attach_reasoning(
-            AssistantMessage(content=_reply_text(message["content"], finish_reason)),
+            AssistantMessage(
+                content=_turn_content(
+                    message["content"],
+                    finish_reason,
+                    media=media,
+                    transcript=transcript,
+                )
+            ),
             message,
         )
         return Response(message=assistant_msg, message_info=info)
@@ -1031,12 +1276,18 @@ class LiteLLMWrapper(ModelBase, ABC):
         info.finish_reason = choice.finish_reason
         _log_incomplete_finish(choice.finish_reason, self._model_name)
 
+        media, transcript = self._output_media(choice.message)
         if not choice.message.tool_calls:
             # A turn without tool calls is a plain reply whatever its finish_reason, as in
             # the streaming path; a cut-off or filtered reply keeps any text it has.
             assistant_msg = _attach_reasoning(
                 AssistantMessage(
-                    content=_reply_text(choice.message.content, choice.finish_reason)
+                    content=_turn_content(
+                        choice.message.content,
+                        choice.finish_reason,
+                        media=media,
+                        transcript=transcript,
+                    )
                 ),
                 choice.message,
             )
@@ -1052,7 +1303,15 @@ class LiteLLMWrapper(ModelBase, ABC):
         # Keep any text the model returned alongside the tool calls (e.g. "I will
         # check the weather in London for you"), it is part of the answer.
         assistant_msg = _attach_reasoning(
-            AssistantMessage(content=ToolCalls(calls, text=choice.message.content)),
+            AssistantMessage(
+                content=_turn_content(
+                    choice.message.content,
+                    choice.finish_reason,
+                    media=media,
+                    transcript=transcript,
+                    calls=calls,
+                )
+            ),
             choice.message,
         )
 
@@ -1145,13 +1404,24 @@ class LiteLLMWrapper(ModelBase, ABC):
         """
         return self._model_name
 
-    def _to_litellm_attachment_content(
-        self, text: str, attachments: List[Attachment]
-    ) -> List[Dict[str, Any]]:
-        """Build the multimodal content list for a UserMessage with attachments."""
+    def _to_litellm_content(
+        self, parts: Sequence[ContentPart]
+    ) -> str | List[Dict[str, Any]]:
+        """Build the litellm content for a message's text and attachments.
+
+        Text-only content is sent as one string. Content with attachments is sent as a
+        list of content parts in the message's order; empty text parts are left out,
+        since some providers reject them. Tool calls are left out too; they go in the
+        message's `tool_calls` field.
+        """
+        if not any(isinstance(part, Attachment) for part in parts):
+            return content_text(parts)
         return [
-            {"type": "text", "text": text},
-            *(self._to_content_part(attachment) for attachment in attachments),
+            self._to_content_part(part)
+            if isinstance(part, Attachment)
+            else {"type": "text", "text": part}
+            for part in parts
+            if isinstance(part, Attachment) or (isinstance(part, str) and part)
         ]
 
     def _to_content_part(self, attachment: Attachment) -> Dict[str, Any]:
@@ -1197,22 +1467,16 @@ class LiteLLMWrapper(ModelBase, ABC):
         the simple dict format that litellm.completion expects.
         """
         base: Dict[str, Any] = {"role": msg.role}
+        tool_calls = msg.tool_calls
         # handle the special case where the message is a tool so we have to link it to the tool id.
-        if isinstance(msg, UserMessage) and msg.attachment is not None:
-            base["content"] = self._to_litellm_attachment_content(
-                msg.content, msg.attachment
-            )
-
-        elif isinstance(msg, ToolMessage):
-            base["name"] = msg.content.name
-            base["tool_call_id"] = msg.content.identifier
-            base["content"] = msg.content.result
-        # only time this is true is tool calls, need to return litellm.utils.Message
-        elif isinstance(msg.content, list):
-            assert all(isinstance(t_c, ToolCall) for t_c in msg.content)
+        if isinstance(msg, ToolMessage):
+            base["name"] = msg.name
+            base["tool_call_id"] = msg.tool_call_id
+            base["content"] = self._to_litellm_content(msg.content)
+        elif tool_calls:
             # Send back any text that came with the tool calls so the model sees
             # its own full turn on the next request.
-            base["content"] = getattr(msg.content, "text", None) or ""
+            base["content"] = self._to_litellm_content(_sent_parts(msg))
             base["tool_calls"] = [
                 ChatCompletionMessageToolCall(
                     function=Function(
@@ -1221,7 +1485,7 @@ class LiteLLMWrapper(ModelBase, ABC):
                     id=tool_call.identifier,
                     type="function",
                 )
-                for tool_call in msg.content
+                for tool_call in tool_calls
             ]
             # Copy provider-specific metadata (e.g. Gemini thought_signature)
             # from the raw litellm message without returning it wholesale,
@@ -1235,6 +1499,8 @@ class LiteLLMWrapper(ModelBase, ABC):
                     "tool_calls",
                     "function_call",
                     "name",
+                    "audio",
+                    "images",
                 }
                 raw_dict = (
                     raw
@@ -1249,6 +1515,8 @@ class LiteLLMWrapper(ModelBase, ABC):
         elif isinstance(msg.content, BaseModel):
             # searlize base model to string before passing along
             base["content"] = msg.content.model_dump_json()
+        elif isinstance(msg.content, list):
+            base["content"] = self._to_litellm_content(_sent_parts(msg))
         else:
             base["content"] = msg.content
 

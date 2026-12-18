@@ -21,7 +21,7 @@ Root
 
 ### Prerequisites
 
-- Python 3.11 or higher
+- Python 3.11.5 or higher (for working on this repo with `uv`; the published `railtracks` package supports Python 3.11+)
 - [Optional] A package manager like `pip` or `poetry`. We use `uv` for development environment management, but you can also use `venv` or `conda` if you prefer.
 
 ### Installing code and dependencies

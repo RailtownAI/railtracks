@@ -1,6 +1,7 @@
 import json
 import os
-from typing import Callable, Type
+import sys
+from typing import Callable, Iterator, Type
 
 import pytest
 import railtracks as rt
@@ -94,10 +95,8 @@ class MockLLM(rt.llm.ModelBase):
         if tool_results:
             final_message = ""
             for tool_message in tool_results:
-                tool_response = tool_message.content
                 final_message += (
-                    f"Tool {tool_response.name} returned: '{tool_response.result}'"
-                    + "\n"
+                    f"Tool {tool_message.name} returned: '{tool_message.text}'" + "\n"
                 )
             return Response(
                 message=AssistantMessage(content=final_message),
@@ -144,10 +143,8 @@ class MockLLM(rt.llm.ModelBase):
         if tool_results:
             final_message = ""
             for tool_message in tool_results:
-                tool_response = tool_message.content
                 final_message += (
-                    f"Tool {tool_response.name} returned: '{tool_response.result}'"
-                    + "\n"
+                    f"Tool {tool_message.name} returned: '{tool_message.text}'" + "\n"
                 )
             for char in final_message:
                 yield char
@@ -267,3 +264,12 @@ def allow_persistence():
         os.environ["RAILTRACKS_HOME"] = previous_home
     if previous_disable_events is not None:
         os.environ["RAILTRACKS_DISABLE_EVENTS"] = previous_disable_events
+
+
+@pytest.fixture
+def fast_thread_switching() -> Iterator[None]:
+    """Switch threads every microsecond so races surface within a short test."""
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    yield
+    sys.setswitchinterval(old)

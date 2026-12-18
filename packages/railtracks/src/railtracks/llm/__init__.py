@@ -11,10 +11,12 @@ from .history import MessageHistory
 from .message import (
     AssistantMessage,
     Attachment,
+    ContentPart,
     Message,
     SystemMessage,
     ToolMessage,
     UserMessage,
+    UserPart,
 )
 from .model import ModelBase
 from .models import (
@@ -39,7 +41,7 @@ from .models._model_exception_base import (
     UnsupportedHyperparameterError,
 )
 from .providers import ModelProvider
-from .response import Response
+from .response import MediaChunk, Response, StreamItem
 from .tools import (
     ArrayParameter,
     ObjectParameter,
@@ -69,6 +71,8 @@ __all__ = [
     "ToolResponse",
     "UserMessage",
     "Attachment",
+    "ContentPart",
+    "UserPart",
     "SystemMessage",
     "AssistantMessage",
     "Message",
@@ -95,4 +99,6 @@ __all__ = [
     "RefParameter",
     "retries",
     "Response",
+    "MediaChunk",
+    "StreamItem",
 ]

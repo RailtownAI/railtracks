@@ -10,13 +10,19 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ..models import SessionSortField, SessionStatus, SortOrder
-from ._common import _in_clause, _order_clause, _rows, _window_predicates
+from ._common import (
+    _in_clause,
+    _order_clause,
+    _rows,
+    _total_cost_sql,
+    _window_predicates,
+)
 
 if TYPE_CHECKING:
     from duckdb import DuckDBPyConnection
 
 
-_SESSION_SUMMARY_CTE = """
+_SESSION_SUMMARY_CTE = f"""
 WITH started AS (
   SELECT scope_id,
          timestamp AS started_at,
@@ -35,25 +41,24 @@ completed AS (
   FROM session
   WHERE event_type = 'session.completed'
 ),
-llm_agg AS (
+-- LLM and decision calls together. Decision latency is left out: it is nested
+-- inside a node's duration.
+usage_agg AS (
   SELECT scope_id,
          SUM(COALESCE(input_tokens, 0)) AS input_tokens,
          SUM(COALESCE(output_tokens, 0)) AS output_tokens,
-         SUM(total_cost) AS total_cost
-  FROM llm
-  WHERE event_type = 'llm.response'
+         SUM(total_cost) AS known_cost,
+         COUNT(*) FILTER (WHERE total_cost IS NULL) AS unpriced_calls
+  FROM (
+    SELECT scope_id, input_tokens, output_tokens, total_cost
+    FROM llm
+    WHERE event_type = 'llm.response'
+    UNION ALL
+    SELECT scope_id, input_tokens, output_tokens, total_cost
+    FROM decision
+    WHERE event_type = 'decision.response'
+  )
   GROUP BY scope_id
-),
--- System One decisions. Tokens and cost only: their latency is nested
--- inside a node's duration.
-decision_agg AS (
-  SELECT d.scope_id,
-         SUM(COALESCE(d.input_tokens, 0)) AS input_tokens,
-         SUM(COALESCE(d.output_tokens, 0)) AS output_tokens,
-         SUM(d.total_cost) AS total_cost
-  FROM decision d
-  WHERE d.event_type = 'decision.response'
-  GROUP BY d.scope_id
 ),
 node_agg AS (
   SELECT scope_id,
@@ -111,16 +116,11 @@ SELECT s.scope_id                                    AS session_id,
        EPOCH(c.ended_at)                             AS end_time,
        CAST(c.status AS VARCHAR)                     AS raw_status,
        c.duration_seconds                            AS duration,
-       COALESCE(l.input_tokens, 0)
-         + COALESCE(d.input_tokens, 0)               AS input_tokens,
-       COALESCE(l.output_tokens, 0)
-         + COALESCE(d.output_tokens, 0)              AS output_tokens,
-       -- 0.0 when nothing was billed; NULL when calls ran but none was priced
-       -- (SUM skips NULL costs, so a partly priced session under-reports).
-       CASE WHEN l.input_tokens IS NULL AND d.input_tokens IS NULL THEN 0.0
-            WHEN l.total_cost IS NULL AND d.total_cost IS NULL THEN NULL
-            ELSE COALESCE(l.total_cost, 0.0) + COALESCE(d.total_cost, 0.0)
-       END                                           AS total_cost,
+       COALESCE(u.input_tokens, 0)                   AS input_tokens,
+       COALESCE(u.output_tokens, 0)                  AS output_tokens,
+       {_total_cost_sql("u.known_cost", "u.unpriced_calls")}
+                                                     AS total_cost,
+       COALESCE(u.unpriced_calls, 0)                 AS unpriced_calls,
        COALESCE(n.node_count, 0)                     AS node_count,
        -- The rolled-up status, in SQL rather than Python, so the same
        -- definition serves the row, the status filter and the stat tiles. Two
@@ -146,8 +146,7 @@ SELECT s.scope_id                                    AS session_id,
        END                                           AS status
 FROM started s
 LEFT JOIN completed    c USING (scope_id)
-LEFT JOIN llm_agg      l USING (scope_id)
-LEFT JOIN decision_agg d USING (scope_id)
+LEFT JOIN usage_agg    u USING (scope_id)
 LEFT JOIN node_agg     n USING (scope_id)
 LEFT JOIN last_failure f USING (scope_id)
 """
@@ -293,7 +292,9 @@ def get_session_stats(
            COUNT(*) FILTER (WHERE s.status = 'Running')        AS running,
            COALESCE(SUM(s.input_tokens), 0)                    AS input_tokens,
            COALESCE(SUM(s.output_tokens), 0)                   AS output_tokens,
-           COALESCE(SUM(s.total_cost), 0.0)                    AS total_cost
+           {_total_cost_sql("SUM(s.total_cost)", "SUM(s.unpriced_calls)")}
+                                                               AS total_cost,
+           COALESCE(SUM(s.unpriced_calls), 0)                  AS unpriced_calls
     FROM ({_filtered_sessions_sql(where_clause)}) s
     """
     rows = _rows(con, sql, tuple(params), label="get_session_stats")

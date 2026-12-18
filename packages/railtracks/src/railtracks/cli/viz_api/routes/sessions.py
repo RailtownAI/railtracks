@@ -15,7 +15,9 @@ from ..models import (
     GraphEdge,
     GraphNode,
     Guardrail,
+    LLMContent,
     NodeDetail,
+    NodeError,
     NodeRef,
     NodeStatus,
     SessionDetail,
@@ -29,6 +31,7 @@ from ..models import (
 )
 from ..row_mapping import (
     _build_tree,
+    _is_entry_point,
     _latency,
     _node_status,
     _row_to_session_middleware,
@@ -45,6 +48,16 @@ from ._common import (
 )
 
 router = APIRouter(prefix="/sessions", tags=["sessions"], route_class=QueryFailureRoute)
+
+#: Per-node totals for a node that made no LLM or decision calls.
+_NO_USAGE: dict[str, Any] = {
+    "model_name": None,
+    "model_provider": None,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost": 0.0,
+    "unpriced_calls": 0,
+}
 
 
 @router.get("", response_model=SessionPage)
@@ -137,7 +150,8 @@ async def get_session_stats(
         running=int(stats.get("running") or 0),
         input_tokens=int(stats.get("input_tokens") or 0),
         output_tokens=int(stats.get("output_tokens") or 0),
-        total_cost=float(stats.get("total_cost") or 0.0),
+        total_cost=stats.get("total_cost", 0.0),
+        unpriced_calls=int(stats.get("unpriced_calls") or 0),
     )
 
 
@@ -180,66 +194,57 @@ async def get_node_detail(
     node_id: str = PathParam(...),
     q: EventQuery = Depends(get_query_or_404),
 ) -> NodeDetail:
-    """Inputs, outputs, cost, latency and guardrails for one node."""
-    node_row = queries.get_node_row(q.con, session_id, node_id)
-    if node_row is None:
-        raise HTTPException(status_code=404, detail="node not found")
-
+    """Inputs, outputs, error, cost, latency and guardrails for one node."""
     node_rows = queries.list_session_node_rows(q.con, session_id)
     this_row = next((r for r in node_rows if r["node_id"] == node_id), None)
-    latency = _latency(this_row) if this_row else None
+    if this_row is None:
+        raise HTTPException(status_code=404, detail="node not found")
+    latency = _latency(this_row)
+    status = _node_status(this_row)
+    error = (
+        queries.get_node_error(q.con, session_id, node_id)
+        if status is NodeStatus.FAILURE
+        else None
+    )
     guardrails = queries.list_guardrails_by_node(q.con, session_id).get(node_id, [])
 
-    node_type = node_row["node_type"]
-    name = node_row["name"] or node_type
+    node_type = this_row["node_type"]
+    name = this_row["name"] or node_type
 
+    node_totals = queries.list_llm_totals_by_node(q.con, session_id, node_id)
+    totals = node_totals[0] if node_totals else _NO_USAGE
+
+    inputs: list[LLMContent] = []
+    output: LLMContent | None = None
+    tool_output: Any = None
+    decisions: list[dict[str, Any]] = []
     if node_type == "Agent":
-        final, totals = queries.get_agent_llm_details(q.con, session_id, node_id)
-        inputs = _to_llm_contents(final["message_input"]) if final else []
-        output = _to_llm_content(final["output"]) if final else None
-        model_name = final["model_name"] if final else None
-        model_provider = final["model_provider"] if final else None
-        tool_output: Any = None
-        decisions: list[dict[str, Any]] = []
+        final = queries.get_agent_io(q.con, session_id, node_id)
+        if final:
+            inputs = _to_llm_contents(final["message_input"])
+            output = _to_llm_content(final["output"])
     elif node_type == "Tool":
         tool = queries.get_tool_io(q.con, session_id, node_id)
-        inputs = _tool_input_messages(name, tool) if tool else []
-        tool_output = tool["response"] if tool else None
-        output = None
-        # a decision node (or a tool that called a decision model) has a cost
-        decision = queries.get_decision_details(q.con, session_id, node_id)
-        model_name = decision["model_name"] if decision else None
-        model_provider = decision["provider"] if decision else None
-        totals = {
-            "input_tokens": decision["input_tokens"] if decision else 0,
-            "output_tokens": decision["output_tokens"] if decision else 0,
-            "total_cost": decision["total_cost"] if decision else 0.0,
-        }
+        if tool:
+            inputs = _tool_input_messages(name, tool)
+            tool_output = tool["response"]
         decisions = queries.list_decision_calls(q.con, session_id, node_id)
-    else:
-        inputs = []
-        output = None
-        tool_output = None
-        model_name = None
-        model_provider = None
-        totals = {"input_tokens": 0, "output_tokens": 0, "total_cost": 0.0}
-        decisions = []
 
     return NodeDetail(
         node_id=node_id,
         node_type=node_type,
         name=name,
-        status=_node_status(this_row) if this_row else NodeStatus.SUCCESS,
+        status=status,
+        error=NodeError(**error) if error else None,
         inputs=inputs,
         output=output,
         tool_output=tool_output,
-        model_name=model_name,
-        model_provider=model_provider,
-        total_cost=float(totals["total_cost"])
-        if totals["total_cost"] is not None
-        else None,
-        input_tokens=int(totals["input_tokens"] or 0),
-        output_tokens=int(totals["output_tokens"] or 0),
+        model_name=totals["model_name"],
+        model_provider=totals["model_provider"],
+        total_cost=totals["total_cost"],
+        unpriced_calls=totals["unpriced_calls"],
+        input_tokens=totals["input_tokens"],
+        output_tokens=totals["output_tokens"],
         guardrails=[Guardrail(**g) for g in guardrails],
         latency_seconds=latency,
         decisions=[DecisionCall(**d) for d in decisions],
@@ -265,22 +270,22 @@ async def get_session_graph(
     graph_nodes: list[GraphNode] = []
     graph_edges: list[GraphEdge] = []
     for n in node_rows:
-        totals = llm_totals.get(n["node_id"], {"total_cost": 0.0})
+        totals = llm_totals.get(n["node_id"], _NO_USAGE)
         graph_nodes.append(
             GraphNode(
                 id=n["node_id"],
                 type=n["node_type"],
                 label=n["name"] or n["node_type"],
                 time=n["started_at"] or n["created_at"],
-                model_name=totals.get("model_name"),
-                model_provider=totals.get("model_provider"),
-                total_cost=float(totals["total_cost"])
-                if totals.get("total_cost") is not None
-                else None,
-                input_tokens=int(totals.get("input_tokens") or 0),
-                output_tokens=int(totals.get("output_tokens") or 0),
+                model_name=totals["model_name"],
+                model_provider=totals["model_provider"],
+                total_cost=totals["total_cost"],
+                unpriced_calls=totals["unpriced_calls"],
+                input_tokens=totals["input_tokens"],
+                output_tokens=totals["output_tokens"],
                 latency_seconds=_latency(n),
                 status=_node_status(n),
+                is_entry_point=_is_entry_point(n),
                 guardrails=[
                     Guardrail(**g) for g in guardrails_by_node.get(n["node_id"], [])
                 ],

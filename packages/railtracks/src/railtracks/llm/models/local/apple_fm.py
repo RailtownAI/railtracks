@@ -8,7 +8,7 @@ Scope, deliberate:
     - chat, structured output, streaming chat.
     - tool calling raises `NotImplementedError` — Apple's SDK drives its own
       tool loop and exposes no intent-only interception hook, so it does not
-      fit railtracks' "return ToolCalls, orchestrate externally" contract.
+      fit railtracks' "return tool calls, orchestrate externally" contract.
     - streaming structured output raises — the SDK's `stream_response` does
       not support guided generation.
 
@@ -33,7 +33,7 @@ from ...message import (
 )
 from ...model import ModelBase
 from ...providers import ModelProvider
-from ...response import MessageInfo, Response
+from ...response import MessageInfo, Response, StreamItem
 from ...retries.base import RetryApproach
 from ...tools import Tool
 from .._model_exception_base import ModelError, UnsupportedHyperparameterError
@@ -271,9 +271,9 @@ class AppleFMLLM(ModelBase):
         mode. Reject up front instead.
         """
         for msg in messages:
-            if isinstance(msg, UserMessage) and getattr(msg, "attachment", None):
+            if msg.attachments:
                 raise NotImplementedError(
-                    "AppleFMLLM does not support UserMessage attachments. "
+                    "AppleFMLLM does not support attachments. "
                     "Apple's on-device SDK exposes fm.ImageAttachment but "
                     "current SDK builds do not process images (they require "
                     "macOS 27 SDKs that are not yet released), so silently "
@@ -299,15 +299,18 @@ class AppleFMLLM(ModelBase):
 
         for msg in messages:
             if isinstance(msg, SystemMessage):
-                instructions_parts.append(str(msg.content))
+                instructions_parts.append(msg.text)
             elif isinstance(msg, UserMessage):
                 if final_prompt is not None:
                     prior.append({"role": "user", "contents": [final_prompt]})
-                final_prompt = str(msg.content)
+                final_prompt = msg.text
             elif isinstance(msg, AssistantMessage):
-                prior.append({"role": "response", "contents": [str(msg.content)]})
+                reply = (
+                    str(msg.content) if isinstance(msg.content, BaseModel) else msg.text
+                )
+                prior.append({"role": "response", "contents": [reply]})
             else:
-                prior.append({"role": "user", "contents": [str(msg.content)]})
+                prior.append({"role": "user", "contents": [msg.text]})
 
         if final_prompt is None:
             raise ModelError(
@@ -526,7 +529,7 @@ class AppleFMLLM(ModelBase):
 
     async def _astream_chat(
         self, messages: MessageHistory
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         session, prompt = self._make_session(messages)
         opts = self._build_options()
         prev = ""
@@ -549,7 +552,7 @@ class AppleFMLLM(ModelBase):
 
     async def _astream_chat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         raise NotImplementedError(
             "AppleFMLLM does not support tool calling; streaming with tools "
             "is therefore also unavailable."
@@ -560,7 +563,7 @@ class AppleFMLLM(ModelBase):
         self,
         messages: MessageHistory,
         schema: Type[BaseModel],
-    ) -> AsyncGenerator[str | Response, None]:
+    ) -> AsyncGenerator[StreamItem, None]:
         raise NotImplementedError(
             "AppleFMLLM does not support streaming structured output. "
             "Apple's `stream_response` does not accept guided generation. "

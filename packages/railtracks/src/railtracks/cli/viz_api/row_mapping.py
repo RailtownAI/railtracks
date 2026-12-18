@@ -87,6 +87,7 @@ def _row_to_summary(
         total_cost=float(row["total_cost"]) if row["total_cost"] is not None else None,
         input_tokens=int(row["input_tokens"] or 0),
         output_tokens=int(row["output_tokens"] or 0),
+        unpriced_calls=int(row["unpriced_calls"] or 0),
         node_count=int(row["node_count"] or 0),
         middleware=middleware or [],
     )
@@ -174,6 +175,17 @@ def _latency(row: dict[str, Any]) -> float | None:
     return None
 
 
+def _is_entry_point(row: dict[str, Any]) -> bool:
+    """Whether this is the session's entry point: the node called from outside any node.
+
+    A null parent counts only once an invocation or destruction recorded it: a
+    child seen mid-run with nothing but its ``node.creation`` has a null parent
+    too, but no caller recorded yet.
+    """
+    recorded = row["started_at"] is not None or row["ended_at"] is not None
+    return recorded and row["parent_node_id"] is None
+
+
 def _build_tree(
     node_rows: list[dict[str, Any]],
     guardrails_by_node: dict[str, list[dict[str, Any]]],
@@ -212,6 +224,7 @@ def _build_tree(
                 latency_seconds=_latency(row) or 0.0,
                 failed=bool(row["failed"]),
                 is_decision=nid in decision_node_ids,
+                is_entry_point=_is_entry_point(row),
                 guardrails=[Guardrail(**g) for g in guardrails_by_node.get(nid, [])],
                 children=[built[c] for c in children_of.get(nid, []) if c in built],
             )

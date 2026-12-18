@@ -2,12 +2,13 @@ name: Stale PR Triage
 
 on:
   schedule:
-    # Daily at 16:00 UTC (09:00 PT / 12:00 ET).
-    - cron: "0 16 * * *"
+    # Every 6 hours so waiting labels, stale cleanup, and closed-PR issue notices
+    # stay current without relying on pull_request_target.
+    - cron: "0 */6 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Log what would be marked or closed without changing anything"
+        description: "Log what would be labelled, marked, closed, or notified. The stale preview reads labels as they are now, not as the sync step would leave them."
         required: false
         default: false
         type: boolean
@@ -20,18 +21,40 @@ permissions: {}
 
 jobs:
   stale:
-    name: Mark and close inactive PRs
+    name: Triage stale and closed PRs
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    outputs:
-      closed: ${{ steps.closed.outputs.numbers }}
     permissions:
-      # The action reaches PRs through the issues API for labels and comments.
+      contents: read
+      # The steps reach PRs through the issues API for labels and comments.
       issues: write
       pull-requests: write
 
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      # Derives status:waiting-on-author from review state and clears status:stale
+      # once the author responds, so review latency on our side cannot age a PR out.
+      - name: Sync status:waiting-on-author from review state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAITING_LABEL: "status:waiting-on-author"
+          STALE_LABEL: "status:stale"
+          EXEMPT_LABELS: "status:keep-open,status:blocked"
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: python .github/scripts/sync_waiting_on_author.py
+
+      # A sync that fails on one PR still leaves the rest correctly labelled, so the
+      # later steps run on what it did manage to reconcile.
       - id: stale
+        name: Mark and close inactive PRs
+        if: ${{ !cancelled() }}
         uses: actions/stale@v11
         with:
           # Issues are handled by triage, not by this workflow.
@@ -41,9 +64,8 @@ jobs:
           days-before-pr-stale: 7
           days-before-pr-close: 2
 
-          # Only PRs a maintainer has handed back to the author: the label goes on by hand
-          # with a changes-requested review and comes off when the author pushes or comments
-          # (Track PRs Waiting On Author), so review latency on our side can't age a PR out.
+          # Only PRs a maintainer has handed back to the author. The step above manages
+          # this label (and clears status:stale) from review and timeline state.
           any-of-pr-labels: "status:waiting-on-author"
 
           stale-pr-label: "status:stale"
@@ -53,7 +75,7 @@ jobs:
           stale-pr-message: |
             Changes were requested on this PR and there has been no update for 7 days, so it is being marked stale.
 
-            If you are still working on it, push a commit or leave a comment on this PR (a reply inside a review thread doesn't count) and both labels clear themselves. Otherwise this PR will be closed in 2 days so the linked issue is free for someone else to pick up.
+            If you are still working on it, push a commit or leave a comment on this PR and both labels will clear on the next triage run. Otherwise this PR will be closed in 2 days so the linked issue is free for someone else to pick up.
 
             Maintainers: add the `status:keep-open` label to exempt this PR.
           close-pr-message: |
@@ -66,34 +88,14 @@ jobs:
           operations-per-run: 100
           debug-only: ${{ inputs.dry_run == true }}
 
-      # The action records a close before it checks debug-only, so a dry run
-      # reports PRs it did not touch. Narrowing to numbers also keeps the action's
-      # serialized options, repo token included, out of the job output.
-      - id: closed
-        uses: actions/github-script@v9
+      # Covers both PRs closed above and PRs closed manually without merging,
+      # avoiding pull_request_target (blocked by default on public repos).
+      - name: Notify linked issues for closed unmerged PRs
+        if: ${{ !cancelled() }}
         env:
-          CLOSED: ${{ steps.stale.outputs.closed-issues-prs }}
+          GH_TOKEN: ${{ github.token }}
+          TRACKING_LABEL: "kind:tracking"
+          HELP_WANTED_LABEL: "help wanted"
+          LOOKBACK_HOURS: "48"
           DRY_RUN: ${{ inputs.dry_run }}
-        with:
-          script: |
-            const closed =
-              process.env.DRY_RUN === "true" ? [] : JSON.parse(process.env.CLOSED || "[]");
-            const numbers = closed.map((pr) => pr.number);
-            core.info(`Closed this run: ${numbers.length ? numbers.join(", ") : "none"}.`);
-            core.setOutput("numbers", JSON.stringify(numbers));
-
-  # A close above cannot trigger the notice workflow on its own, so call it directly.
-  notice:
-    name: Notify issues for PR #${{ matrix.pr }}
-    needs: stale
-    if: needs.stale.outputs.closed != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        pr: ${{ fromJSON(needs.stale.outputs.closed) }}
-    permissions:
-      issues: write
-      pull-requests: read
-    uses: ./.github/workflows/pr_closed_issue_notice.yaml
-    with:
-      pr_number: ${{ matrix.pr }}
+        run: python .github/scripts/notify_closed_prs.py

@@ -332,8 +332,11 @@ class SessionSummary(BaseModel):
     #: ``session.completed.duration_seconds`` when completed, else ``end_time - start_time``.
     duration: float | None = None
     status: SessionStatus
-    #: None when every LLM call in the session had an unresolvable pricing entry.
+    #: Sum of the known costs; None when nothing could be priced. A lower bound
+    #: whenever ``unpriced_calls`` is above zero.
     total_cost: float | None = None
+    #: LLM and decision responses with no known cost. Failed calls are not counted.
+    unpriced_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     node_count: int = 0
@@ -367,6 +370,10 @@ class TreeNode(BaseModel):
     failed: bool = False
     #: A Tool node that made decision requests; ``node_type`` stays "Tool".
     is_decision: bool = False
+    #: The session's entry point: a null spatial parent recorded by the node's
+    #: invocation or, for a node blocked before it ran, its destruction. The same
+    #: node carries the flag in ``GraphNode``.
+    is_entry_point: bool = False
     guardrails: list[Guardrail] = Field(default_factory=list)
     children: list[TreeNode] = Field(default_factory=list)
 
@@ -404,6 +411,14 @@ class DecisionCall(BaseModel):
     latency_seconds: float | None = None
 
 
+class NodeError(BaseModel):
+    """The exception a failed node raised."""
+
+    name: str
+    message: str
+    traceback: str | None = None
+
+
 class NodeDetail(BaseModel):
     """Everything the node details panel renders for one selected node."""
 
@@ -413,7 +428,9 @@ class NodeDetail(BaseModel):
     #: Matches ``GraphNode.status`` for the same node. Present so the details
     #: panel can tag a failed response without consulting the session tree —
     #: the on-canvas inspector has no tree to consult.
-    status: NodeStatus = NodeStatus.SUCCESS
+    status: NodeStatus
+    #: Set exactly when ``status`` is "failure".
+    error: NodeError | None = None
     inputs: list[LLMContent] = Field(default_factory=list)
     #: Agent nodes: the final LLM reply. None for Tool nodes.
     output: LLMContent | None = None
@@ -421,8 +438,11 @@ class NodeDetail(BaseModel):
     tool_output: Any = None
     model_name: str | None = None
     model_provider: str | None = None
-    #: None when the node's LLM calls all had an unresolvable pricing entry.
+    #: Sum of the known costs; None when nothing could be priced. A lower bound
+    #: whenever ``unpriced_calls`` is above zero.
     total_cost: float | None = None
+    #: LLM and decision responses with no known cost. Failed calls are not counted.
+    unpriced_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     guardrails: list[Guardrail] = Field(default_factory=list)
@@ -443,21 +463,25 @@ class GraphNode(BaseModel):
     time: float | None = None
     model_name: str | None = None
     model_provider: str | None = None
-    #: None when the node's LLM calls all had an unresolvable pricing entry.
+    #: Sum of the known costs; None when nothing could be priced. A lower bound
+    #: whenever ``unpriced_calls`` is above zero.
     total_cost: float | None = None
+    #: LLM and decision responses with no known cost. Failed calls are not counted.
+    unpriced_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     latency_seconds: float | None = None
-    #: "success" | "failure" | "running".
-    status: str | None = None
+    status: NodeStatus
+    #: The session's entry point; see ``TreeNode.is_entry_point``.
+    is_entry_point: bool = False
     guardrails: list[Guardrail] = Field(default_factory=list)
 
 
 class GraphEdge(BaseModel):
     """A parent → child edge in the React Flow graph.
 
-    Root nodes appear with ``source = None`` so the SPA can filter or draw an
-    entry marker at its discretion.
+    Root nodes appear with ``source = None``, which the SPA uses for layout.
+    The entry point is the node flagged ``GraphNode.is_entry_point``.
     """
 
     id: str
@@ -559,7 +583,11 @@ class SessionStats(BaseModel):
     running: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    total_cost: float = 0.0
+    #: Sum of the known costs; None when nothing could be priced. A lower bound
+    #: whenever ``unpriced_calls`` is above zero.
+    total_cost: float | None = 0.0
+    #: LLM and decision responses with no known cost. Failed calls are not counted.
+    unpriced_calls: int = 0
 
 
 class SessionFilterOptions(BaseModel):
@@ -592,7 +620,11 @@ class LLMTraceStats(BaseModel):
     failed_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    total_cost: float = 0.0
+    #: Sum of the known costs; None when nothing could be priced. A lower bound
+    #: whenever ``unpriced_calls`` is above zero.
+    total_cost: float | None = 0.0
+    #: LLM responses with no known cost. Failed calls are not counted.
+    unpriced_calls: int = 0
     #: Null when nothing matching reported a latency.
     avg_latency_seconds: float | None = None
     max_latency_seconds: float | None = None
