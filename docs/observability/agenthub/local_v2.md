@@ -46,6 +46,13 @@ routes, and interactive API documentation is available at
 The page doesn't update on its own. After a new run, press **Refresh** at the
 top right of any page to load it.
 
+!!! note "Cost covers model calls only"
+    The cost shown here comes from LLM calls Railtracks makes. Spend inside a
+    function node on its own API calls is not recorded, so a run that calls
+    paid tools costs more than the visualizer reports. See
+    [Tool and API Cost](tool_cost.md) for the current workaround and the
+    reporting API request.
+
 ## Agent Traces
 
 **Agent Traces** is the home page. Each row is one run of a flow, with its
