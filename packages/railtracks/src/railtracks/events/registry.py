@@ -131,6 +131,7 @@ NAMESPACE_COLUMNS: dict[str, dict[str, ColumnSpec]] = {
         "tools": JSON,
         "schema": JSON,
         "decision": JSON,
+        "raised_here": BOOLEAN,
         **_FAILURE,
     },
     "decision": {

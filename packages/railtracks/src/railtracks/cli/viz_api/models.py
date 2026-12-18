@@ -203,8 +203,8 @@ class MiddlewareOutcome(str, Enum):
     neither blocked nor transformed: it sat in the path. Calling that ``BLOCKED``
     would put a red marker on every layer of every failed run.
 
-    The two are told apart by whether what the middleware wrapped failed first —
-    see ``raised_here`` in :func:`queries._middleware_rows_cte`.
+    The two are told apart by the ``raised_here`` flag each ``middleware.failure``
+    records — see :func:`queries._middleware_rows_cte`.
 
     ``TRANSFORMED`` still comes from a decision alone. A wrapper's effect on what
     it passed through is recorded nowhere in the stream, so claiming one would be

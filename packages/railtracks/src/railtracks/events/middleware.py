@@ -211,6 +211,9 @@ class MiddlewareResponseEvent(MiddlewareGeneralEventBase):
 
 @dataclass(kw_only=True)
 class MiddlewareFailureEvent(MiddlewareGeneralEventBase, FailureMixin):
+    raised_here: bool
+    """Whether this middleware raised the exception, rather than letting one from the call it wrapped pass through."""
+
     def event_type(self) -> str:
         return "middleware.failure"
 

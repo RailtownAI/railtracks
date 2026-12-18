@@ -218,8 +218,7 @@ def _verifier_stack_events(
     raising) reports through ``middleware.verifier.pre.failure`` instead, since
     there is no decision to report. Either way, the verifier's own node never
     ran, so there is no ``node.failure``/``llm.failure`` for either failure to
-    inherit -- exercising exactly the gap ``callee_failures``' verifier branch
-    closes.
+    inherit; only ``raised_here`` tells the verifier from the wrapper.
     """
     node_id = f"node-{session_id}"
     message = f"stopped-{session_id}"

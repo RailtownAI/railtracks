@@ -182,14 +182,9 @@ def _middleware_rows_cte() -> str:
       ``_observe_middleware``'s failures are the wrapped node's ``ValueError``
       passing through.
 
-      ``raised_here`` separates them by asking whether what it wrapped failed
-      first: if a ``node.failure``, an ``llm.failure``, or (see
-      ``callee_failures`` below) a verifier's own ``middleware.failure`` in the
-      same session carries the same exception message at or before this event,
-      the exception came from inside and the middleware only sat in its path.
-      Checked against the guard decisions, which are authoritative: all 14
-      blocks on the store are also ``raised_here`` or carry
-      ``action = 'block'``, and no wrapper is.
+      ``raised_here`` separates them. ``middleware.failure`` records it at emit
+      time: the chain remembers the exceptions the wrapped call raised, and the
+      middleware raised its exception itself unless it is one of those.
     """
     return (
         _MIDDLEWARE_NAME_CTE
@@ -216,33 +211,6 @@ def _middleware_rows_cte() -> str:
         AND spatial_parent_node_id IS NOT NULL
       GROUP BY scope_id, parent_llm_invoke_id
     ),
-    -- What the middleware wrapped, when that failed, and with which exception.
-    -- Only the message is compared: the same exception object is re-reported at
-    -- each layer, so identity is the message plus the session plus the ordering.
-    --
-    -- A verifier's own failure counts too: its node never ran, so there is no
-    -- node/llm failure to inherit otherwise. `invoke_id` keeps it from also
-    -- excusing itself.
-    callee_failures AS (
-      SELECT scope_id, timestamp, exception_message, NULL AS invoke_id
-      FROM node
-      WHERE event_type = 'node.failure' AND exception_message IS NOT NULL
-      UNION ALL
-      SELECT scope_id, timestamp, exception_message, NULL AS invoke_id
-      FROM llm
-      WHERE event_type = 'llm.failure' AND exception_message IS NOT NULL
-      UNION ALL
-      SELECT f.scope_id, f.timestamp, f.exception_message,
-             f.parent_middleware_invoke_id AS invoke_id
-      FROM middleware f
-      WHERE f.event_type = 'middleware.failure'
-        AND EXISTS (
-          SELECT 1 FROM middleware d
-          WHERE d.scope_id = f.scope_id
-            AND d.parent_middleware_invoke_id = f.parent_middleware_invoke_id
-            AND d.event_type LIKE 'middleware.verifier.%'
-        )
-    ),
     mw_events AS (
       SELECT ev.event_id,
              ev.event_type,
@@ -265,7 +233,8 @@ def _middleware_rows_cte() -> str:
              ev.decision->>'reason'         AS reason,
              ev.event_type LIKE '%.failure' AS is_failure,
              ev.exception_message,
-             ev.exception_name
+             ev.exception_name,
+             ev.raised_here IS TRUE         AS raised_here
       FROM middleware ev
       WHERE ev.parent_middleware_type_id IS NOT NULL
     ),
@@ -306,15 +275,7 @@ def _middleware_rows_cte() -> str:
              ev.reason,
              ev.is_failure,
              ev.exception_message,
-             -- It raised: it failed, and nothing it wrapped had already failed
-             -- with the same exception.
-             ev.is_failure AND NOT EXISTS (
-               SELECT 1 FROM callee_failures cf
-               WHERE cf.scope_id = ev.scope_id
-                 AND cf.exception_message IS NOT DISTINCT FROM ev.exception_message
-                 AND cf.timestamp <= ev.timestamp
-                 AND cf.invoke_id IS DISTINCT FROM ev.parent_middleware_invoke_id
-             )                                                 AS raised_here
+             ev.raised_here
       FROM mw_events ev
       LEFT JOIN mw_llm_nodes ln
         ON ln.scope_id = ev.scope_id
