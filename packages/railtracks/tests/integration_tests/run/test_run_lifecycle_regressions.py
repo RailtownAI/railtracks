@@ -7,17 +7,21 @@ import asyncio
 import subprocess
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Any, ParamSpec, TypeVar
 
 import pytest
 import railtracks as rt
-from railtracks.evaluations.point import extract_agent_data_points
+from railtracks.evaluations import extract_agent_data_points
 from railtracks.exceptions import GlobalTimeOutError
 from railtracks.prebuilt.middleware import Timeout
 
 # Lets a broken engine fail a test instead of hanging it. No passing test comes close.
 _RUN_TIMEOUT = 10
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
 
 
 def _request_to(payload: dict[str, Any], node_name: str) -> dict[str, Any]:
@@ -108,7 +112,11 @@ def test_call_from_another_event_loop(tmp_path):
             timeout=90,
         )
     except subprocess.TimeoutExpired as error:
-        pytest.fail(f"The process never finished. stderr:\n{error.stderr}")
+        # On POSIX the captured output stays bytes on a timeout, even with text=True.
+        stderr = error.stderr
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
+        pytest.fail(f"The process never finished. stderr:\n{stderr}")
 
     assert process.returncode == 0, process.stderr
     assert "result: 42" in process.stdout
@@ -162,10 +170,12 @@ class _StartedOnSubmit(ThreadPoolExecutor):
     a running thread, however slow the machine is.
     """
 
-    def submit(self, fn, /, *args, **kwargs):
+    def submit(
+        self, fn: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs
+    ) -> Future[_T]:
         running = threading.Event()
 
-        def run():
+        def run() -> _T:
             running.set()
             return fn(*args, **kwargs)
 
@@ -311,7 +321,12 @@ async def test_payload_callback_runs_once_before_the_result():
         order.append("node")
         return "done"
 
-    flow = rt.Flow("payload-once", node, payload_callback=payload_callback)
+    flow = rt.Flow(
+        "payload-once",
+        node,
+        timeout=_RUN_TIMEOUT,
+        payload_callback=payload_callback,
+    )
     result = await flow.ainvoke()
     order.append("result")
 
