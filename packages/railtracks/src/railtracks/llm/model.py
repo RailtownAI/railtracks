@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from contextlib import aclosing
 from typing import (
     AsyncGenerator,
     List,
@@ -117,8 +118,9 @@ class ModelBase(ABC):
             StreamItem: `str` token chunks and any `MediaChunk`s, then one final complete
             `Response`.
         """
-        async for item in self._astream_chat(messages):
-            yield item
+        async with aclosing(self._astream_chat(messages)) as stream:
+            async for item in stream:
+                yield item
 
     async def astream_chat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
@@ -139,8 +141,9 @@ class ModelBase(ABC):
             StreamItem: `str` content chunks and any `MediaChunk`s, then one final complete
             `Response`.
         """
-        async for item in self._astream_chat_with_tools(messages, tools):
-            yield item
+        async with aclosing(self._astream_chat_with_tools(messages, tools)) as stream:
+            async for item in stream:
+                yield item
 
     async def astream_structured(
         self, messages: MessageHistory, schema: Type[BaseModel]
@@ -161,8 +164,9 @@ class ModelBase(ABC):
         Yields:
             StreamItem: raw JSON `str` chunks, then one final complete `Response`.
         """
-        async for item in self._astream_structured(messages, schema):
-            yield item
+        async with aclosing(self._astream_structured(messages, schema)) as stream:
+            async for item in stream:
+                yield item
 
     def supports_streamed_tool_calling(self) -> bool:
         """Whether `astream_chat_with_tools` can stream on this model.

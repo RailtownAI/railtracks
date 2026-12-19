@@ -1,6 +1,7 @@
 import time
 from typing import Dict, List, Literal, get_args
 
+from railtracks._attempt import StoppedStatus
 from railtracks.pubsub.messages import (
     ExecutionConfigurations,
     RequestCompletionMessage,
@@ -21,7 +22,7 @@ class Job:
         parent_node_id: str,
         child_node_id: str,
         status: Literal["opened", "closed"],
-        result: Literal["success", "failure"] | None = None,
+        result: Literal["success", "failure", "cancelled", "abandoned"] | None = None,
         start_time: float | None = None,
         end_time: float | None = None,
     ):
@@ -33,7 +34,7 @@ class Job:
             parent_node_id (str): The ID of the parent node in the workflow.
             child_node_id (str): The ID of the child node in the workflow.
             status (Literal["opened", "closed"]): The status of the job.
-            result (Literal["success", "failure"] | None): The result of the job, if completed.
+            result (Literal["success", "failure", "cancelled", "abandoned"] | None): The result of the job, if completed.
             start_time (float): The time when the job started.
             end_time (float): The time when the job ended.
         """
@@ -62,14 +63,14 @@ class Job:
             start_time=time.time(),
         )
 
-    def end_job(self, result: Literal["success", "failure"]):
+    def end_job(self, result: Literal["success", "failure", "cancelled", "abandoned"]):
         """
         Ends the job with the given result.
 
         Note this will set the end time to `time.time()` and change the status to 'closed'.
 
         Args:
-            result (Literal["success", "failure"]): The result of the job.
+            result (Literal["success", "failure", "cancelled", "abandoned"]): The result of the job.
         """
         self.result = result
         self.status = "closed"
@@ -112,7 +113,11 @@ class CoordinatorState:
         new_job = Job.create_new(task)
         self.job_list.append(new_job)
 
-    def end_job(self, request_id: str, result: Literal["success", "failure"]):
+    def end_job(
+        self,
+        request_id: str,
+        result: Literal["success", "failure", "cancelled", "abandoned"],
+    ):
         """
         End a job with the given request_id and result.
         """
@@ -163,6 +168,13 @@ class Coordinator:
                 item.request_id,
                 "success" if isinstance(item, RequestSuccess) else "failure",
             )
+
+    def stop_job(self, request_id: str, status: StoppedStatus) -> None:
+        """Close a job if its task made it as far as submission."""
+        for job in self.state.job_list:
+            if job.request_id == request_id and job.status == "opened":
+                job.end_job(status)
+                return
 
     async def submit(
         self,

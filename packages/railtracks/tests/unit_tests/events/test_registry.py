@@ -209,6 +209,31 @@ class TestPayloadColumnsSession:
         assert spec.kind == ColumnKind.ENUM
         assert set(spec.enum_members or ()) == {"success", "failure"}
 
+    def test_outcome_covers_attempt_terminal_reasons(self):
+        spec = payload_columns("session")["outcome"]
+        assert spec.kind == ColumnKind.ENUM
+        assert set(spec.enum_members or ()) == {
+            "success",
+            "failure",
+            "budget_exceeded",
+            "cancelled",
+            "infra_error",
+        }
+
+    def test_attempt_id_is_available_across_namespaces(self):
+        for namespace in namespaces():
+            assert _kind(payload_columns(namespace), "attempt_id") == ColumnKind.STRING
+
+    def test_node_disposition_includes_stopped_work(self):
+        spec = payload_columns("node")["status"]
+        assert spec.kind == ColumnKind.ENUM
+        assert set(spec.enum_members or ()) == {
+            "success",
+            "failure",
+            "cancelled",
+            "abandoned",
+        }
+
 
 class TestUnknownNamespace:
     def test_returns_empty_dict(self):

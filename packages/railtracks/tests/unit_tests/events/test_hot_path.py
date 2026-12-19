@@ -12,7 +12,6 @@ import asyncio
 
 import pytest
 import railtracks as rt
-from railtracks.exceptions import GlobalTimeOutError
 from railtracks.observability import Event, configure_writers
 
 
@@ -126,7 +125,7 @@ async def test_failure_emits_node_failure_and_no_response():
     assert "kaboom" in failure.payload["exception_message"]
 
 
-async def test_a_cancelled_node_reports_no_outcome():
+async def test_a_cancelled_node_reports_its_outcome():
     writer = _Collecting()
     configure_writers([writer])
 
@@ -135,11 +134,14 @@ async def test_a_cancelled_node_reports_no_outcome():
         """Is cancelled."""
         raise asyncio.CancelledError
 
-    # the cancelled node never completes its request, so the run ends on its timeout
     with rt.Session(flow_name="events-test", timeout=0.2):
-        with pytest.raises(GlobalTimeOutError):
+        with pytest.raises(asyncio.CancelledError):
             await rt.call(cut_off, 1)
 
     ids = _ids_by_name(writer.events)
     lifecycle = _lifecycle(writer.events, name="cut_off", node_id=ids["cut_off"])
-    assert lifecycle == ["node.creation", "node.invocation"]
+    assert lifecycle == ["node.creation", "node.invocation", "node.destruction"]
+    [destruction] = [
+        event for event in writer.events if event.event_type == "node.destruction"
+    ]
+    assert destruction.payload["status"] == "cancelled"
