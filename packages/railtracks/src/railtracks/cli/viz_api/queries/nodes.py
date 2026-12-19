@@ -302,53 +302,57 @@ def list_node_attempts(
     the next attempt started or the node ended, and None while it still runs.
     """
     sql = """
-    WITH destruction AS (
-      SELECT MAX(timestamp) AS ended_at
-      FROM node
-      WHERE event_type = 'node.destruction'
-        AND scope_id = ?
-        AND parent_node_id = ?
-    ),
-    invocation AS (
-      SELECT event_id,
-             timestamp AS started_at,
-             LEAD(timestamp) OVER (ORDER BY timestamp, event_id) AS next_started_at
-      FROM node
-      WHERE event_type = 'node.invocation'
-        AND scope_id = ?
-        AND parent_node_id = ?
-    ),
-    outcome AS (
+    WITH ev AS (
       SELECT event_type,
              timestamp,
-             event_id,
              exception_name,
              exception_message,
-             traceback
+             traceback,
+             SUM(CASE WHEN event_type = 'node.invocation' THEN 1 ELSE 0 END)
+               OVER (ORDER BY timestamp, event_id)                 AS attempt
       FROM node
-      WHERE event_type IN ('node.response', 'node.failure')
+      WHERE event_type IN ('node.invocation', 'node.response',
+                           'node.failure', 'node.destruction')
         AND scope_id = ?
         AND parent_node_id = ?
+    ),
+    attempt AS (
+      SELECT attempt,
+             MIN(timestamp)
+               FILTER (event_type = 'node.invocation')             AS started_at,
+             MAX(timestamp)
+               FILTER (event_type IN ('node.response', 'node.failure'))
+                                                                   AS ended_at,
+             ANY_VALUE(event_type)
+               FILTER (event_type IN ('node.response', 'node.failure'))
+                                                                   AS outcome,
+             ANY_VALUE(exception_name)
+               FILTER (event_type = 'node.failure')                AS name,
+             ANY_VALUE(exception_message)
+               FILTER (event_type = 'node.failure')                AS message,
+             ANY_VALUE(traceback)
+               FILTER (event_type = 'node.failure')                AS traceback,
+             MAX(timestamp)
+               FILTER (event_type = 'node.destruction')            AS destroyed_at
+      FROM ev
+      WHERE attempt > 0
+      GROUP BY attempt
     )
-    SELECT EPOCH(i.started_at)                                         AS started_at,
-           EPOCH(MAX(o.timestamp))                                     AS ended_at,
-           ARG_MAX(o.event_type,        (o.timestamp, o.event_id))     AS outcome,
-           ARG_MAX(o.exception_name,    (o.timestamp, o.event_id))     AS name,
-           ARG_MAX(o.exception_message, (o.timestamp, o.event_id))     AS message,
-           ARG_MAX(o.traceback,         (o.timestamp, o.event_id))     AS traceback,
-           EPOCH(COALESCE(i.next_started_at, d.ended_at))              AS cut_off_at
-    FROM invocation i
-    CROSS JOIN destruction d
-    LEFT JOIN outcome o
-      ON o.timestamp >= i.started_at
-     AND (i.next_started_at IS NULL OR o.timestamp < i.next_started_at)
-    GROUP BY i.event_id, i.started_at, i.next_started_at, d.ended_at
-    ORDER BY i.started_at ASC, i.event_id ASC
+    SELECT EPOCH(started_at)                                       AS started_at,
+           EPOCH(ended_at)                                         AS ended_at,
+           outcome,
+           name,
+           message,
+           traceback,
+           EPOCH(COALESCE(LEAD(started_at) OVER (ORDER BY attempt), destroyed_at))
+                                                                   AS cut_off_at
+    FROM attempt
+    ORDER BY attempt
     """
     return _rows(
         con,
         sql,
-        (session_id, node_id, session_id, node_id, session_id, node_id),
+        (session_id, node_id),
         label=f"list_node_attempts({node_id[:8]})",
     )
 
