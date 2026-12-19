@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from .models import (
+    AttemptStatus,
     Guardrail,
     LLMContent,
     LLMTrace,
@@ -19,6 +20,8 @@ from .models import (
     MiddlewareKind,
     MiddlewareOutcome,
     MiddlewareSummary,
+    NodeAttempt,
+    NodeError,
     NodeStatus,
     SessionMiddleware,
     SessionStatus,
@@ -163,6 +166,20 @@ def _node_status(row: dict[str, Any]) -> NodeStatus:
     return NodeStatus.RUNNING
 
 
+def _row_to_attempt(row: dict[str, Any]) -> NodeAttempt:
+    status = AttemptStatus(row["status"])
+    return NodeAttempt(
+        started_at=row["started_at"],
+        ended_at=row["ended_at"],
+        status=status,
+        error=(
+            NodeError(name=row["name"] or "Exception", message=row["message"] or "")
+            if status is AttemptStatus.FAILURE
+            else None
+        ),
+    )
+
+
 def _latency(row: dict[str, Any]) -> float | None:
     """``node.destruction.duration_seconds`` when the writer populated it,
     otherwise ``ended_at - started_at`` from the invocation/destruction stamps."""
@@ -223,6 +240,7 @@ def _build_tree(
                 node_type=row["node_type"],
                 latency_seconds=_latency(row) or 0.0,
                 failed=bool(row["failed"]),
+                attempt_count=row["attempt_count"],
                 is_decision=nid in decision_node_ids,
                 is_entry_point=_is_entry_point(row),
                 guardrails=[Guardrail(**g) for g in guardrails_by_node.get(nid, [])],

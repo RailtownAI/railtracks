@@ -1709,7 +1709,8 @@ def _node_outcome(
     client: TestClient, tmp_path: Path, node_type: str, *outcome: dict[str, object]
 ) -> dict[str, object]:
     """Seed one node that ends with the ``outcome`` events, one second apart, and
-    return its detail once the tree and the graph agree with its status."""
+    return its detail once the tree and the graph agree with its status and
+    attempts. A ``node.invocation`` among them starts another attempt."""
     root = {
         "parent_type": "node",
         "parent_node_id": "node",
@@ -1754,6 +1755,11 @@ def _node_outcome(
     [graph_node] = client.get(f"{session_url}/graph").json()["nodes"]
     assert graph_node["status"] == detail["status"]
     assert tree_node["failed"] == (detail["status"] == "failure")
+    assert (
+        tree_node["attempt_count"]
+        == graph_node["attempt_count"]
+        == len(detail["attempts"])
+    )
     return detail
 
 
@@ -1860,6 +1866,149 @@ def test_tool_that_returns_an_error_shaped_dict_has_no_error(
 
     assert (detail["status"], detail["error"]) == ("success", None)
     assert detail["tool_output"] == response
+
+
+def _attempts(
+    detail: dict[str, object],
+) -> list[tuple[str, str | None, float | None]]:
+    """Each attempt as (status, exception name, seconds it ran or None)."""
+    return [
+        (
+            a["status"],
+            a["error"] and a["error"]["name"],
+            a["ended_at"] and a["ended_at"] - a["started_at"],
+        )
+        for a in detail["attempts"]
+    ]
+
+
+def test_node_that_recovered_on_a_retry_lists_each_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    detail = _node_outcome(
+        TestClient(app),
+        tmp_path,
+        "Tool",
+        {"event_type": "node.failure", **_raised("SiteDown")},
+        {"event_type": "node.invocation"},
+        {"event_type": "node.failure", **_raised("SiteDown")},
+        {"event_type": "node.invocation"},
+        {"event_type": "node.response", "response": "In transit"},
+        {
+            "event_type": "node.destruction",
+            "status": "success",
+            "response": "In transit",
+        },
+    )
+
+    assert (detail["status"], detail["error"]) == ("success", None)
+    assert _attempts(detail) == [
+        ("failure", "SiteDown", 1.0),
+        ("failure", "SiteDown", 1.0),
+        ("success", None, 1.0),
+    ]
+    assert detail["attempts"][0]["error"] == {
+        "name": "SiteDown",
+        "message": "SiteDown message",
+        "traceback": None,
+    }
+
+
+def test_retries_that_run_out_keep_each_attempt_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``Retry`` raises its own error over the last attempt's, so the attempts are
+    the only place the exception the node's body raised still appears."""
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    detail = _node_outcome(
+        TestClient(app),
+        tmp_path,
+        "Tool",
+        {"event_type": "node.failure", **_raised("TimeoutError")},
+        {"event_type": "node.invocation"},
+        {"event_type": "node.failure", **_raised("TimeoutError")},
+        {
+            "event_type": "node.destruction",
+            "status": "failure",
+            **_raised("RetryError"),
+        },
+    )
+
+    assert detail["error"]["name"] == "RetryError"
+    assert _attempts(detail) == [
+        ("failure", "TimeoutError", 1.0),
+        ("failure", "TimeoutError", 1.0),
+    ]
+
+
+def test_attempts_that_timed_out_before_a_retry_are_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``Timeout`` cancels the body, which then emits no outcome; the next
+    invocation marks that attempt cancelled, with no end time."""
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    detail = _node_outcome(
+        TestClient(app),
+        tmp_path,
+        "Tool",
+        {"event_type": "node.invocation"},
+        {"event_type": "node.invocation"},
+        {"event_type": "node.response", "response": "In transit"},
+        {
+            "event_type": "node.destruction",
+            "status": "success",
+            "response": "In transit",
+        },
+    )
+
+    assert detail["status"] == "success"
+    assert _attempts(detail) == [
+        ("cancelled", None, None),
+        ("cancelled", None, None),
+        ("success", None, 1.0),
+    ]
+
+
+def test_attempt_that_timed_out_with_no_retry_ends_with_the_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    detail = _node_outcome(
+        TestClient(app),
+        tmp_path,
+        "Tool",
+        {
+            "event_type": "node.destruction",
+            "status": "failure",
+            **_raised("TimeoutError"),
+        },
+    )
+
+    assert detail["error"]["name"] == "TimeoutError"
+    assert _attempts(detail) == [("cancelled", None, None)]
+
+
+def test_attempt_with_no_outcome_yet_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    detail = _node_outcome(
+        TestClient(app),
+        tmp_path,
+        "Tool",
+        {"event_type": "node.failure", **_raised("SiteDown")},
+        {"event_type": "node.invocation"},
+    )
+
+    [first, second] = detail["attempts"]
+    assert (first["status"], second["status"]) == ("failure", "running")
+    assert (second["ended_at"], second["error"]) == (None, None)
 
 
 _COST_SESSION = "33333333-3333-4333-8333-333333333333"
