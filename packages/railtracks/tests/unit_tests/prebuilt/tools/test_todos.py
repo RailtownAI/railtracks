@@ -395,6 +395,16 @@ def test_tool_set_returns_rt_functions(ts):
     assert all(hasattr(t, "node_type") for t in tools)
 
 
+def test_todo_tool_enum_schema_and_argument_conversion(ts):
+    add_tool = ts.tool_set()[0].node_type
+    state = next(p for p in add_tool.tool_info().parameters if p.name == "state")
+    assert state.to_json_schema()["enum"] == [member.value for member in State]
+    prepared = add_tool.prepare_args(
+        short_description="task", description="desc", state="in_progress"
+    )
+    assert prepared["state"] is State.IN_PROGRESS
+
+
 async def test_tool_set_bound_to_instance():
     t1 = ToDoToolSet()
     t2 = ToDoToolSet()
