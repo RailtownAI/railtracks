@@ -167,30 +167,17 @@ def _node_status(row: dict[str, Any]) -> NodeStatus:
 
 
 def _row_to_attempt(row: dict[str, Any]) -> NodeAttempt:
-    if row["outcome"] == "node.failure":
-        return NodeAttempt(
-            started_at=row["started_at"],
-            ended_at=row["ended_at"],
-            status=AttemptStatus.FAILURE,
-            error=NodeError(
-                name=row["name"] or "Exception",
-                message=row["message"] or "",
-                traceback=row["traceback"],
-            ),
-        )
-    if row["outcome"] == "node.response":
-        return NodeAttempt(
-            started_at=row["started_at"],
-            ended_at=row["ended_at"],
-            status=AttemptStatus.SUCCESS,
-        )
-    if row["cut_off_at"] is not None:
-        return NodeAttempt(
-            started_at=row["started_at"],
-            ended_at=row["cut_off_at"],
-            status=AttemptStatus.CANCELLED,
-        )
-    return NodeAttempt(started_at=row["started_at"], status=AttemptStatus.RUNNING)
+    status = AttemptStatus(row["status"])
+    return NodeAttempt(
+        started_at=row["started_at"],
+        ended_at=row["ended_at"],
+        status=status,
+        error=(
+            NodeError(name=row["name"] or "Exception", message=row["message"] or "")
+            if status is AttemptStatus.FAILURE
+            else None
+        ),
+    )
 
 
 def _latency(row: dict[str, Any]) -> float | None:

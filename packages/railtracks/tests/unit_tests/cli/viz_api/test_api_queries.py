@@ -1868,13 +1868,15 @@ def test_tool_that_returns_an_error_shaped_dict_has_no_error(
     assert detail["tool_output"] == response
 
 
-def _attempts(detail: dict[str, object]) -> list[tuple[str, str | None, float]]:
-    """Each attempt as (status, exception name, seconds it ran)."""
+def _attempts(
+    detail: dict[str, object],
+) -> list[tuple[str, str | None, float | None]]:
+    """Each attempt as (status, exception name, seconds it ran or None)."""
     return [
         (
             a["status"],
             a["error"] and a["error"]["name"],
-            a["ended_at"] - a["started_at"],
+            a["ended_at"] and a["ended_at"] - a["started_at"],
         )
         for a in detail["attempts"]
     ]
@@ -1910,7 +1912,7 @@ def test_node_that_recovered_on_a_retry_lists_each_attempt(
     assert detail["attempts"][0]["error"] == {
         "name": "SiteDown",
         "message": "SiteDown message",
-        "traceback": "SiteDown traceback",
+        "traceback": None,
     }
 
 
@@ -1946,7 +1948,7 @@ def test_attempts_that_timed_out_before_a_retry_are_cancelled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``Timeout`` cancels the body, which then emits no outcome; the next
-    invocation ends that attempt."""
+    invocation marks that attempt cancelled, with no end time."""
     monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
 
     detail = _node_outcome(
@@ -1965,8 +1967,8 @@ def test_attempts_that_timed_out_before_a_retry_are_cancelled(
 
     assert detail["status"] == "success"
     assert _attempts(detail) == [
-        ("cancelled", None, 1.0),
-        ("cancelled", None, 1.0),
+        ("cancelled", None, None),
+        ("cancelled", None, None),
         ("success", None, 1.0),
     ]
 
@@ -1988,7 +1990,7 @@ def test_attempt_that_timed_out_with_no_retry_ends_with_the_node(
     )
 
     assert detail["error"]["name"] == "TimeoutError"
-    assert _attempts(detail) == [("cancelled", None, 1.0)]
+    assert _attempts(detail) == [("cancelled", None, None)]
 
 
 def test_attempt_with_no_outcome_yet_is_running(

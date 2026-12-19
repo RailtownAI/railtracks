@@ -298,8 +298,9 @@ def list_node_attempts(
 
     An attempt is one ``node.invocation`` plus the ``node.response`` or
     ``node.failure`` after it and before the next invocation. A body that was
-    cancelled, as by ``Timeout``, emits no outcome; ``cut_off_at`` is then when
-    the next attempt started or the node ended, and None while it still runs.
+    cancelled, as by ``Timeout``, emits no outcome: its attempt is "cancelled"
+    once the next attempt starts or the node ends, and "running" until then.
+    Either way ``ended_at`` is None, since no event says when the body stopped.
     """
     sql = """
     WITH ev AS (
@@ -307,7 +308,6 @@ def list_node_attempts(
              timestamp,
              exception_name,
              exception_message,
-             traceback,
              SUM(CASE WHEN event_type = 'node.invocation' THEN 1 ELSE 0 END)
                OVER (ORDER BY timestamp, event_id)                 AS attempt
       FROM node
@@ -330,8 +330,6 @@ def list_node_attempts(
                FILTER (event_type = 'node.failure')                AS name,
              ANY_VALUE(exception_message)
                FILTER (event_type = 'node.failure')                AS message,
-             ANY_VALUE(traceback)
-               FILTER (event_type = 'node.failure')                AS traceback,
              MAX(timestamp)
                FILTER (event_type = 'node.destruction')            AS destroyed_at
       FROM ev
@@ -340,12 +338,15 @@ def list_node_attempts(
     )
     SELECT EPOCH(started_at)                                       AS started_at,
            EPOCH(ended_at)                                         AS ended_at,
-           outcome,
+           CASE
+             WHEN outcome = 'node.response' THEN 'success'
+             WHEN outcome = 'node.failure'  THEN 'failure'
+             WHEN LEAD(started_at) OVER (ORDER BY attempt) IS NOT NULL
+               OR destroyed_at IS NOT NULL  THEN 'cancelled'
+             ELSE 'running'
+           END                                                     AS status,
            name,
-           message,
-           traceback,
-           EPOCH(COALESCE(LEAD(started_at) OVER (ORDER BY attempt), destroyed_at))
-                                                                   AS cut_off_at
+           message
     FROM attempt
     ORDER BY attempt
     """

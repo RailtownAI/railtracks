@@ -443,14 +443,14 @@ class NodeAttempt(BaseModel):
 
     #: Epoch seconds.
     started_at: float
-    #: Epoch seconds. For a cancelled attempt, when the next attempt started or
-    #: the node ended, so it includes any backoff before the retry. None only
-    #: while the attempt is running.
+    #: Epoch seconds. None when no outcome followed: the attempt is running or
+    #: was cancelled, and no event says when a cancelled body stopped.
     ended_at: float | None = None
     status: AttemptStatus
     #: Set exactly when ``status`` is "failure". It is this attempt's own
     #: exception, which can differ from ``NodeDetail.error``: a ``Retry`` that
-    #: runs out raises its own error over the last attempt's.
+    #: runs out raises its own error over the last attempt's. Its ``traceback``
+    #: is always None; ``NodeDetail.error`` carries the node's.
     error: NodeError | None = None
 
 
