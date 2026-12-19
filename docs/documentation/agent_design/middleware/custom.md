@@ -43,8 +43,11 @@ A middleware object is shared, never copied. Every node you attach it to (in eit
 
 | State kept in | Shared by | Use it for |
 |---|---|---|
-| The instance (`self.count`) or a closure variable | Every run in the process, including concurrent ones | Process-wide resources: a client, a connection pool, a semaphore |
+| The instance (`self.count`) or a closure variable | Every run in the process, including concurrent ones | Process-wide resources: a client, a connection pool |
 | `rt.context`, under a key the middleware owns | One run, since each run gets its own copy of the context dictionary | Per-run counters, budgets, and conversation state |
+
+!!! warning "asyncio objects kept on `self` break across `flow.invoke()` calls"
+    `asyncio` primitives (locks, semaphores, events, queues) and async clients with open connections belong to the event loop that first used them. Each sync `flow.invoke()` runs on a fresh event loop, so the second call raises `RuntimeError: ... is bound to a different event loop`. To serialize calls that compete for a shared resource, use [`Lock`](prebuilt/list/lock.md) instead of a bare `asyncio.Semaphore`.
 
 This counter keeps its count in `rt.context`, so each run starts from zero and concurrent runs never see each other's count:
 
