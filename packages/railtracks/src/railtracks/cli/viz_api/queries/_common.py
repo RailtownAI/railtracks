@@ -108,6 +108,21 @@ def _order_clause(column: str, order: SortOrder, tiebreakers: Sequence[str]) -> 
     return "ORDER BY " + ", ".join([f"{column} {direction} NULLS LAST", *tiebreakers])
 
 
+def _total_cost_sql(known_cost: str, unpriced_calls: str) -> str:
+    """SQL for a summed cost, given the sum of the known costs and the number of
+    calls that have none.
+
+    ``SUM`` skips nulls, so on its own it passes a partial sum off as complete.
+    The result is null when calls are unpriced and nothing else cost anything,
+    and ``0.0`` when there was nothing to price. Otherwise it is the known sum,
+    which is a lower bound whenever ``unpriced_calls`` is above zero.
+    """
+    return f"""CASE WHEN {unpriced_calls} > 0 AND COALESCE({known_cost}, 0.0) = 0.0
+                THEN NULL
+                ELSE COALESCE({known_cost}, 0.0)
+           END"""
+
+
 def _parse_json(value: Any) -> Any:
     """Best-effort JSON decode of a value stored as text.
 

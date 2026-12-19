@@ -3,6 +3,7 @@ from .operations import (
     delete,
     get,
     keys,
+    mutate,
     put,
     update,
 )
@@ -14,6 +15,7 @@ __all__ = [
     "update",
     "delete",
     "keys",
+    "mutate",
     "NodeInfo",
     "get_current_node",
     "SessionIdentity",

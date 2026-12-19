@@ -177,3 +177,18 @@ flow = rt.Flow("compare-charts", entry_point=VisionAgent)
 result = flow.invoke(["Before:", before, "After:", after, "What changed?"])
 print(result.text)
 # --8<-- [end: interleaved_agent]
+
+# --8<-- [start: audio_output]
+Narrator = rt.agent_node(
+    name="Narrator",
+    llm=rt.llm.OpenAILLM(
+        "gpt-audio-1.5",
+        modalities=["text", "audio"],
+        audio={"voice": "alloy", "format": "wav"},
+    ),
+)
+narrate = rt.Flow("narrate", entry_point=Narrator)
+reply = narrate.invoke("Say hello.")
+print(reply.text)  # the transcript
+clip = reply.attachments[0]  # Attachment(mime_type="audio/wav")
+# --8<-- [end: audio_output]
