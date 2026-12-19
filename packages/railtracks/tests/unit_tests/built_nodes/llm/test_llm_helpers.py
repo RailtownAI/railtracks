@@ -5,7 +5,6 @@ formatting branches and its handling of missing or unknown arguments.
 
 from __future__ import annotations
 
-import asyncio
 import re
 from collections import deque
 
@@ -526,114 +525,6 @@ async def test_run_tools_preserves_reasoning_and_isolates_history(monkeypatch):
     assert appended.reasoning_content == "use the tool"
     assert appended.thinking_blocks == blocks
     assert appended.raw_litellm_message == {"raw": "msg"}
-
-
-async def test_parallel_tool_observer_runs_before_slower_sibling_finishes(monkeypatch):
-    from railtracks.llm.content import ToolCall
-
-    slow_started = asyncio.Event()
-    release_slow = asyncio.Event()
-    fast_observed = asyncio.Event()
-
-    async def invoke(tool_call, tool_nodes):
-        if tool_call.identifier == "slow":
-            slow_started.set()
-            await release_slow.wait()
-            return {"id": "slow"}, "slow result"
-        return {"id": "fast"}, "fast result"
-
-    class _Observer:
-        async def after_tool_call(self, tool_call, arguments, result):
-            if tool_call.identifier == "fast":
-                fast_observed.set()
-
-    monkeypatch.setattr(llm_helpers, "invoke_tool_with_arguments", invoke)
-    tool_calls = [
-        ToolCall(identifier="slow", name="tool", arguments={}),
-        ToolCall(identifier="fast", name="tool", arguments={}),
-    ]
-    task = asyncio.create_task(
-        llm_helpers.invoke_tools(
-            tool_calls, [_FakeNode], model_middleware=[_Observer()]
-        )
-    )
-
-    await asyncio.wait_for(slow_started.wait(), timeout=2)
-    await asyncio.wait_for(fast_observed.wait(), timeout=2)
-    assert not task.done()
-    release_slow.set()
-    messages = await task
-
-    assert [message.tool_call_id for message in messages] == ["slow", "fast"]
-    assert [message.text for message in messages] == ["slow result", "fast result"]
-
-
-async def test_cancelled_tool_batch_does_not_run_result_observer(monkeypatch):
-    from railtracks.llm.content import ToolCall
-
-    tool_started = asyncio.Event()
-    release_tool = asyncio.Event()
-    observer_called = asyncio.Event()
-
-    async def invoke(_tool_call, _tool_nodes):
-        tool_started.set()
-        await release_tool.wait()
-        return {}, "result"
-
-    class _Observer:
-        async def after_tool_call(self, _tool_call, _arguments, _result):
-            observer_called.set()
-            await asyncio.Event().wait()
-
-    monkeypatch.setattr(llm_helpers, "invoke_tool_with_arguments", invoke)
-    task = asyncio.create_task(
-        llm_helpers.invoke_tools(
-            [ToolCall(identifier="blocked", name="tool", arguments={})],
-            [_FakeNode],
-            model_middleware=[_Observer()],
-        )
-    )
-
-    await asyncio.wait_for(tool_started.wait(), timeout=2)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    assert not observer_called.is_set()
-    release_tool.set()
-
-
-async def test_tool_observer_and_message_share_one_result_render(monkeypatch):
-    from railtracks.llm.content import ToolCall
-
-    class _StatefulResult:
-        def __init__(self):
-            self.render_count = 0
-
-        def __str__(self):
-            self.render_count += 1
-            return f"result render {self.render_count}"
-
-    result = _StatefulResult()
-    observed_results = []
-
-    async def invoke(_tool_call, _tool_nodes):
-        return {}, result
-
-    class _Observer:
-        async def after_tool_call(self, _tool_call, _arguments, rendered_result):
-            observed_results.append(rendered_result)
-
-    monkeypatch.setattr(llm_helpers, "invoke_tool_with_arguments", invoke)
-    messages = await llm_helpers.invoke_tools(
-        [ToolCall(identifier="stateful", name="tool", arguments={})],
-        [_FakeNode],
-        model_middleware=[_Observer()],
-    )
-
-    assert result.render_count == 1
-    assert observed_results == ["result render 1"]
-    assert messages[0].text == "result render 1"
 
 
 def test_any_sequence_input_works_like_a_list():

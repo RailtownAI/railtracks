@@ -41,17 +41,14 @@ from railtracks.llm.message import (
     UserPart,
     is_part_sequence,
 )
-from railtracks.llm.middleware import ModelMiddleware, ToolResultObserver
 from railtracks.llm.models._litellm_wrapper import classify_provider_error
 from railtracks.llm.response import INCOMPLETE_FINISH_REASONS, Response
 from railtracks.llm.tools.parameters._base import Parameter
 from railtracks.llm.tools.tool import Tool, ToolCreationError
 from railtracks.nodes.nodes import Node
-from railtracks.utils.logging.create import get_rt_logger
 from railtracks.validation.node_invocation.validation import check_message_history
 
 _TStructured = TypeVar("_TStructured", bound=BaseModel)
-logger = get_rt_logger(__name__)
 
 UserInput = Union[
     str, MessageHistory, UserMessage, Sequence[Union[Message, str, Attachment]]
@@ -194,12 +191,7 @@ def llm_invoke_factory(
                     conversation, schema, finish_reason=returned_mess.finish_reason
                 )
             elif path == "Tool":
-                await run_tools(
-                    returned_mess,
-                    conversation,
-                    tool_nodes or [],
-                    model_middleware=self._user_model_middleware,
-                )
+                await run_tools(returned_mess, conversation, tool_nodes or [])
                 wire = _wire_history(system_message, conversation)
                 continue
 
@@ -210,8 +202,6 @@ async def run_tools(
     response: Response,
     message_history: MessageHistory,
     tool_nodes: list[type[Node]],
-    *,
-    model_middleware: list[ModelMiddleware] | None = None,
 ):
     assert len(tool_nodes) > 0, "No tool nodes provided to run_tools"
     # `deepcopy` so history never shares mutable argument dicts with the Response that
@@ -224,84 +214,32 @@ async def run_tools(
 
     message_history.append(hist_msg)
 
-    tool_messages = (
-        await invoke_tools(
-            hist_msg.tool_calls, tool_nodes, model_middleware=model_middleware
-        )
-        if model_middleware
-        else await invoke_tools(hist_msg.tool_calls, tool_nodes)
-    )
+    tool_messages = await invoke_tools(hist_msg.tool_calls, tool_nodes)
 
     message_history.extend(tool_messages)
 
 
-async def invoke_tools(
-    tool_calls: list[ToolCall],
-    tool_nodes: list[type[Node]],
-    *,
-    model_middleware: list[ModelMiddleware] | None = None,
-):
-    executions = await asyncio.gather(
-        *(
-            invoke_tool_and_observe(tool_call, tool_nodes, model_middleware)
-            for tool_call in tool_calls
-        ),
-        return_exceptions=True,
-    )
+async def invoke_tools(tool_calls: list[ToolCall], tool_nodes: list[type[Node]]):
+    contracts = []
+
+    for tool_call in tool_calls:
+        contract = invoke_tool(tool_call, tool_nodes)
+        contracts.append(contract)
+
+    tool_results = await asyncio.gather(*contracts, return_exceptions=True)
     stringified_results = [
-        execution[1]
-        if isinstance(execution, tuple)
-        else f"There was an error during tool execution: {repr(execution)}"
-        for execution in executions
-    ]
-
-    tool_messages: list[ToolMessage] = []
-
-    for tool_call, result in zip(tool_calls, stringified_results):
-        tool_messages.append(
-            ToolMessage(
-                result,
-                tool_call_id=tool_call.identifier,
-                name=tool_call.name,
-            )
+        (
+            str(x)
+            if not isinstance(x, Exception)
+            else f"There was an error during tool execution: {repr(x)}"
         )
-
-    return tool_messages
-
-
-async def invoke_tool_and_observe(
-    tool_call: ToolCall,
-    tool_nodes: list[type[Node]],
-    model_middleware: list[ModelMiddleware] | None,
-) -> tuple[dict[str, object], str]:
-    """Notify result observers as each parallel tool finishes.
-
-    ``asyncio.gather`` preserves input order in its results, so messages remain
-    in the model's call order even when observers run in completion order.
-    """
-    observers = [
-        middleware
-        for middleware in model_middleware or []
-        if isinstance(middleware, ToolResultObserver)
+        for x in tool_results
     ]
-    try:
-        prepared, result = await invoke_tool_with_arguments(tool_call, tool_nodes)
-    except asyncio.CancelledError:
-        raise
-    except Exception as error:  # noqa: BLE001 - keep tool failures in their result message
-        prepared, result = {}, error
 
-    result_text = (
-        str(result)
-        if not isinstance(result, Exception)
-        else f"There was an error during tool execution: {repr(result)}"
-    )
-    for observer in observers:
-        try:
-            await observer.after_tool_call(tool_call, prepared, result_text)
-        except Exception as error:  # noqa: BLE001 - labels must not fail tool execution
-            logger.warning("Tool result observer failed: %r", error)
-    return prepared, result_text
+    return [
+        ToolMessage(result, tool_call_id=tool_call.identifier, name=tool_call.name)
+        for tool_call, result in zip(tool_calls, stringified_results)
+    ]
 
 
 async def invoke_tool(tool_call: ToolCall, tool_nodes: list[type[Node]]):
@@ -310,19 +248,6 @@ async def invoke_tool(tool_call: ToolCall, tool_nodes: list[type[Node]]):
     prepared_args = ToolNode.prepare_args(**tool_call.arguments)
 
     return await call(ToolNode, **prepared_args)
-
-
-async def invoke_tool_with_arguments(
-    tool_call: ToolCall, tool_nodes: list[type[Node]]
-) -> tuple[dict[str, object], object]:
-    """Run a tool and retain the arguments it prepared for optional observers."""
-    ToolNode = get_node_from_name(tool_call.name, tool_nodes)  # noqa: N806
-    arguments = ToolNode.prepare_args(**tool_call.arguments)
-    try:
-        result = await call(ToolNode, **arguments)
-    except Exception as error:
-        return arguments, error
-    return arguments, result
 
 
 def get_node_from_name(tool_name: str, tool_nodes: list[type[Node]]) -> type[Node]:
