@@ -131,6 +131,7 @@ nav:
           - Tools:
               - Prebuilt Tools:
                   - Overview: documentation/agent_design/tools/prebuilt/overview.md
+                  - File Access Tool: documentation/agent_design/tools/prebuilt/files.md
                   - To Do Tool: documentation/agent_design/tools/prebuilt/todos.md
                   - Key-Value Memory Tool: documentation/agent_design/tools/prebuilt/key_value_memory.md
                   - Web Search Tool: documentation/agent_design/tools/prebuilt/websearch.md
