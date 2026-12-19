@@ -12,6 +12,7 @@ from railtracks.prebuilt.middleware.max_calls import MaxCalls, MaxCallsExceededE
 from railtracks.prebuilt.middleware.post_verifier import post_verifier
 from railtracks.prebuilt.middleware.pre_verifier import pre_verifier
 from railtracks.prebuilt.middleware.retry import Retry
+from railtracks.prebuilt.middleware.strip_old_media import StripOldMedia
 from railtracks.prebuilt.middleware.timeout import Timeout
 from railtracks.prebuilt.middleware.tool_output_summarizer import (
     ToolOutputSummarizer,
@@ -26,6 +27,7 @@ __all__ = [
     "MaxCalls",
     "MaxCallsExceededError",
     "Retry",
+    "StripOldMedia",
     "Timeout",
     "ToolOutputSummarizer",
 ]
