@@ -110,6 +110,39 @@ The HEAD probe and PDF download share a per-request timeout that defaults to 10 
 Both settings only apply when `trust_urls=True`. With `trust_urls=False`, Railtracks itself makes no network requests. With `trust_urls=True`, it makes none for local files, data URIs and image URLs with a recognized extension.
 
 ---
+## Detail level (image and video)
+Images and videos accept an optional `detail=` hint that controls how closely the model inspects
+them. Pass `"low"`, `"high"` or `"auto"` to any of the three `Attachment` constructors, or to
+`attachment=` through an explicit `Attachment` object:
+
+```python
+from railtracks.llm import Attachment, UserMessage
+
+# High detail for a diagram, low detail for a thumbnail in the same message
+thumbnail = Attachment("thumb.png", detail="low")
+diagram   = Attachment("diagram.png", detail="high")
+message   = UserMessage("Compare these.", attachment=[thumbnail, diagram])
+```
+
+The hint is translated per provider before it reaches the wire:
+
+| Provider | `"low"` | `"high"` | `"auto"` |
+|---|---|---|---|
+| OpenAI (`image_url`) | `"low"` | `"high"` | `"auto"` |
+| Gemini (`image_url` / `file`) | `"low"` | `"high"` | omitted |
+| Others | omitted | omitted | omitted |
+
+`None` (the default) is always omitted, letting the provider choose. `"auto"` is forwarded to
+providers that honour it (OpenAI), while on Gemini it is silently dropped, so it is omitted
+rather than sent as an unknown value.
+
+On Gemini 2.x the per-request resolution is set once for the whole request from the highest
+`detail` value across all parts, not per attachment. Gemini 3+ supports per-attachment resolution.
+
+`detail=` raises a `ValueError` at construction if the attachment's modality is not `"image"` or
+`"video"` (audio, PDFs and other files do not support it).
+
+---
 ## Audio and video
 Audio and video files go through the same `attachment` parameter, from a local file, raw bytes, a base64 string, a data URI or a URL:
 
@@ -223,8 +256,9 @@ Each attachment exposes:
 | `sha256` | Hex SHA-256 of the bytes, the same whichever way they were loaded; `None` for such URLs |
 | `data` | The raw bytes; `None` for such URLs |
 | `base64` / `encoding` | The bytes as plain base64 / as a `data:` URI, built on each read; `None` for such URLs |
+| `detail` | `"low"`, `"high"`, `"auto"` or `None`; see [Detail level](#detail-level-image-and-video) |
 
-A local file, base64 string or data URI is read once when the attachment is created and kept as raw bytes, so changing the file afterwards does not change the attachment. The base64 that providers need is built from those bytes on each request. Two attachments are equal when they hold the same bytes (or the same URL) and MIME type.
+A local file, base64 string or data URI is read once when the attachment is created and kept as raw bytes, so changing the file afterwards does not change the attachment. The base64 that providers need is built from those bytes on each request. Two attachments are equal when they hold the same bytes (or the same URL), MIME type and `detail` level.
 
 !!! note "Other files"
     Files other than images, PDFs, audio and video (text, Office documents and so on) need `from_bytes` or `from_url` with an explicit `mime_type`; a path, URL or base64 string of one raises a `ValueError`. They are sent as a `file` part, which only `GeminiLLM` sends.

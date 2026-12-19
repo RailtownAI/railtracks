@@ -131,7 +131,7 @@ class Attachment:
     strings must hold an image, PDF, audio or video; other files need
     `from_bytes` or `from_url` with an explicit `mime_type`. Attachments are
     read-only, and two are equal when they hold the same bytes (or, for a URL
-    that is not fetched, the same URL) and MIME type.
+    that is not fetched, the same URL), MIME type and `detail` level.
     """
 
     def __init__(
@@ -140,6 +140,7 @@ class Attachment:
         trust_urls: bool = False,
         attachment_timeout: float = 10.0,
         attachment_max_mb: float = DEFAULT_MAX_DOWNLOAD_MB,
+        detail: Literal["low", "high", "auto"] | None = None,
     ):
         """
         Create an attachment from a file path, URL, or base64/data-URI payload.
@@ -161,6 +162,12 @@ class Attachment:
             attachment_max_mb: Largest PDF accepted from a URL, in megabytes.
                 Must be positive and finite. Defaults to 32. Only applies when
                 `trust_urls=True`.
+            detail: How closely the model should inspect the attachment. One of
+                `"low"`, `"high"` or `"auto"` (provider's default). Only valid
+                for image and video attachments; raises `ValueError` for other
+                modalities. `None` and `"auto"` both mean the provider's default;
+                the difference is that `"auto"` is forwarded to providers that
+                honour it (OpenAI), while `None` is always omitted.
 
         Raises:
             TypeError: If `url` is not a string.
@@ -170,8 +177,9 @@ class Attachment:
                 `s3://`), a local file is empty, a local file or base64 payload is not an
                 image, PDF, audio or video file, a local image is not PNG, JPEG,
                 GIF, WebP or AVIF, a data URI or base64 payload is malformed, a
-                URL's extension names a text or Office document type, or a PDF
-                URL is passed while `trust_urls` is False.
+                URL's extension names a text or Office document type, a PDF
+                URL is passed while `trust_urls` is False, or `detail` is set on
+                a non-image, non-video attachment.
         """
         if not isinstance(url, str):
             raise TypeError(
@@ -186,7 +194,7 @@ class Attachment:
         )
         if inline is not None:
             mime_type, data = inline
-            self._set("...", "data_uri", mime_type, None, data)
+            self._set("...", "data_uri", mime_type, None, data, detail=detail)
         elif detect_path_source(url) == "url":
             self._init_url(
                 url,
@@ -195,10 +203,18 @@ class Attachment:
                 trust_urls=trust_urls,
                 timeout=attachment_timeout,
                 max_mb=attachment_max_mb,
+                detail=detail,
             )
         else:
             data = read_file(url)
-            self._set(url, "local", detect_mime(data, url), os.path.basename(url), data)
+            self._set(
+                url,
+                "local",
+                detect_mime(data, url),
+                os.path.basename(url),
+                data,
+                detail=detail,
+            )
 
         if self._type != "url" and (self._mime_type is None or self.modality == "file"):
             source = url if self._type == "local" else "base64 data"
@@ -226,6 +242,7 @@ class Attachment:
         data: bytes | bytearray | memoryview,
         mime_type: str | None = None,
         filename: str | None = None,
+        detail: Literal["low", "high", "auto"] | None = None,
     ) -> Attachment:
         """Create an attachment from raw bytes, of any file type.
 
@@ -234,6 +251,9 @@ class Attachment:
             mime_type: The MIME type, e.g. `"audio/wav"`. Detected from the magic
                 bytes, then from `filename`'s extension, when omitted.
             filename: The file name sent to providers that take one.
+            detail: How closely the model should inspect the attachment. One of
+                `"low"`, `"high"` or `"auto"`. Only valid for image and video;
+                raises `ValueError` for other modalities.
 
         Returns:
             The attachment, with `type` `"data_uri"`.
@@ -241,7 +261,8 @@ class Attachment:
         Raises:
             TypeError: If `data` is not bytes-like.
             ValueError: If `data` is empty, `mime_type` is not a bare
-                `type/subtype`, or `mime_type` is omitted and cannot be detected.
+                `type/subtype`, `mime_type` is omitted and cannot be detected,
+                or `detail` is set on a non-image, non-video attachment.
         """
         if not isinstance(data, (bytes, bytearray, memoryview)):
             raise TypeError(f"data must be bytes, but got {type(data)}")
@@ -256,7 +277,7 @@ class Attachment:
                     f"{' or file name' if filename else ''}; pass mime_type."
                 )
         attachment = cls.__new__(cls)
-        attachment._set("...", "data_uri", mime_type, filename, data)
+        attachment._set("...", "data_uri", mime_type, filename, data, detail=detail)
         return attachment
 
     @classmethod
@@ -268,6 +289,7 @@ class Attachment:
         trust_urls: bool = False,
         attachment_timeout: float = 10.0,
         attachment_max_mb: float = DEFAULT_MAX_DOWNLOAD_MB,
+        detail: Literal["low", "high", "auto"] | None = None,
     ) -> Attachment:
         """Create an attachment from a URL, optionally declaring its type.
 
@@ -287,6 +309,9 @@ class Attachment:
                 probe and the PDF download.
             attachment_max_mb: Largest PDF accepted, in megabytes. Must be
                 positive and finite.
+            detail: How closely the model should inspect the attachment. One of
+                `"low"`, `"high"` or `"auto"`. Only valid for image and video;
+                raises `ValueError` for other modalities.
 
         Returns:
             The attachment, with `type` `"url"`.
@@ -295,8 +320,8 @@ class Attachment:
             ValueError: If `url` is not a URL, `mime_type` is not a bare
                 `type/subtype`, `attachment_max_mb` is not positive and finite,
                 the URL's extension names a text or Office document type and no
-                `mime_type` is given, or the attachment is a PDF and `trust_urls`
-                is False.
+                `mime_type` is given, the attachment is a PDF and `trust_urls`
+                is False, or `detail` is set on a non-image, non-video attachment.
         """
         if detect_source(url) != "url":
             raise ValueError(f"Not a URL: {url!r}")
@@ -309,6 +334,7 @@ class Attachment:
             trust_urls=trust_urls,
             timeout=attachment_timeout,
             max_mb=attachment_max_mb,
+            detail=detail,
         )
         return attachment
 
@@ -321,6 +347,7 @@ class Attachment:
         trust_urls: bool,
         timeout: float,
         max_mb: float,
+        detail: Literal["low", "high", "auto"] | None = None,
     ) -> None:
         url_path = urlparse(url).path
         extension_mime = detect_mime_from_extension(url_path)
@@ -367,6 +394,7 @@ class Attachment:
             mime_type,
             filename or probed_filename or os.path.basename(url_path) or None,
             data,
+            detail=detail,
         )
 
     def _set(
@@ -376,6 +404,8 @@ class Attachment:
         mime_type: str | None,
         filename: str | None,
         data: bytes | None,
+        *,
+        detail: Literal["low", "high", "auto"] | None = None,
     ) -> None:
         if data is not None and not data:
             name = filename or (url if source != "data_uri" else None)
@@ -384,12 +414,20 @@ class Attachment:
                 if name
                 else "Attachment data is empty."
             )
+        if detail is not None:
+            modality = _modality_for_mime(mime_type) if mime_type is not None else "image"
+            if modality not in ("image", "video"):
+                raise ValueError(
+                    f"detail= is only supported for image and video attachments, "
+                    f"not {modality!r}."
+                )
         self._url = url
         self._type: AttachmentSource = source
         self._mime_type = mime_type
         self._filename = filename or None
         self._data = data
         self._sha256: str | None = None
+        self._detail: Literal["low", "high", "auto"] | None = detail
 
     @property
     def url(self) -> str:
@@ -431,6 +469,11 @@ class Attachment:
         return _modality_for_mime(self._mime_type)
 
     @property
+    def detail(self) -> Literal["low", "high", "auto"] | None:
+        """How closely the model should inspect this attachment, or None to use the provider's default."""
+        return self._detail
+
+    @property
     def file_extension(self) -> None:
         """Always None. Deprecated: read `filename` or `mime_type` instead."""
         warnings.warn(
@@ -461,8 +504,8 @@ class Attachment:
             return None
         return f"data:{self.mime_type};base64,{payload}"
 
-    def _identity(self) -> tuple[str, str | None]:
-        return (self.sha256 or self.url, self.mime_type)
+    def _identity(self) -> tuple[str, str | None, str | None]:
+        return (self.sha256 or self.url, self.mime_type, self._detail)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Attachment):
@@ -487,6 +530,8 @@ class Attachment:
             fields.append(f"filename={self.filename!r}")
         if self.size is not None:
             fields.append(f"size={self.size}")
+        if self._detail is not None:
+            fields.append(f"detail={self._detail!r}")
         return f"Attachment({', '.join(fields)})"
 
     def to_event_record(self, media: MediaSink | None) -> dict[str, Any]:
@@ -513,6 +558,8 @@ class Attachment:
             part[source] = self.url
         part["sha256"] = self.sha256
         part["size"] = self.size
+        if self._detail is not None:
+            part["detail"] = self._detail
 
         data = self.data
         sha256 = self.sha256
@@ -666,7 +713,12 @@ def encode_content(content: object) -> object:
     return [
         {"type": "text", "text": content_text(content)},
         *(
-            {"modality": item.modality, "type": item.type, "info": item.url}
+            {
+                "modality": item.modality,
+                "type": item.type,
+                "info": item.url,
+                **({"detail": item.detail} if item.detail is not None else {}),
+            }
             for item in attachments
         ),
     ]
