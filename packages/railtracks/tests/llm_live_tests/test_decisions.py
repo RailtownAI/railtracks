@@ -1,10 +1,11 @@
 """Live decision calls through ``litellm.adecisions``, one run per vendor.
 
-OpenRouter (``typesafe/jev-1.13``) and OpenAI (``gpt-6-luna``). TypeSafe has no live
+OpenRouter (``typesafe/jev-1.13``), OpenAI (``gpt-6-luna``) and Gemini
+(``gemini-decision-1``). TypeSafe has no live
 run: OpenRouter serves the same Jev model, and ``TypeSafeDecisions`` differs only in its
 litellm prefix, key and base URL, which the unit tests cover. Each call costs about
 $0.00002 to $0.00004. A vendor's tests are skipped when its key (OPENROUTER_API_KEY,
-OPENAI_API_KEY) is unset.
+OPENAI_API_KEY, GEMINI_API_KEY) is unset.
 """
 
 import os
@@ -42,6 +43,9 @@ OPENROUTER = Vendor(
 OPENAI = Vendor(
     rt.decisions.OpenAIDecisions, "gpt-6-luna", "OPENAI_API_KEY", "gpt-6-luna"
 )
+GEMINI = Vendor(
+    rt.decisions.GeminiDecisions, "gemini-decision-1", "GEMINI_API_KEY", "gemini"
+)
 
 
 def _param(vendor: Vendor):
@@ -54,7 +58,7 @@ def _param(vendor: Vendor):
     )
 
 
-ALL_VENDORS = [_param(OPENROUTER), _param(OPENAI)]
+ALL_VENDORS = [_param(OPENROUTER), _param(OPENAI), _param(GEMINI)]
 
 
 is_urgent = Predicate(name="is_urgent", instructions="The message conveys urgency")

@@ -1,22 +1,27 @@
-"""The three decision providers: litellm model prefix, pricing and the provider name."""
+"""The four decision providers: litellm model prefix, pricing and the provider name."""
 
 import importlib.util
 import inspect
 import json
 
+import httpx
 import litellm
 import pytest
 import railtracks as rt
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from railtracks.decisions import (
     DecisionModel,
+    DecisionProviderError,
+    DecisionSchema,
+    GeminiDecisions,
     OpenAIDecisions,
     OpenRouterDecisions,
     TypeSafeDecisions,
 )
 
-from .conftest import Triage, respond
+from .conftest import IS_URGENT, Triage, respond
 
-PROVIDERS = [TypeSafeDecisions, OpenRouterDecisions, OpenAIDecisions]
+PROVIDERS = [TypeSafeDecisions, OpenRouterDecisions, OpenAIDecisions, GeminiDecisions]
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -44,6 +49,7 @@ def test_exports():
     assert rt.decisions.TypeSafeDecisions is TypeSafeDecisions
     assert rt.decisions.OpenRouterDecisions is OpenRouterDecisions
     assert rt.decisions.OpenAIDecisions is OpenAIDecisions
+    assert rt.decisions.GeminiDecisions is GeminiDecisions
     for removed in (
         "TypeSafeSchema",
         "OpenAISchema",
@@ -65,6 +71,7 @@ def test_exports():
         (TypeSafeDecisions, "jev-latest", "typesafe/jev-latest"),
         (OpenRouterDecisions, "typesafe/jev-1.13", "openrouter/typesafe/jev-1.13"),
         (OpenAIDecisions, "gpt-6-luna", "openai/gpt-6-luna"),
+        (GeminiDecisions, "gemini-decision-1", "gemini/gemini-decision-1"),
     ],
 )
 async def test_litellm_model_carries_the_provider_prefix(
@@ -160,3 +167,60 @@ class TestOpenAIDecisions:
         model, fake = make_model(cls=OpenAIDecisions, model_name="gpt-6-luna")
         await model.aask(state, Triage)
         assert fake.last["input"] == json.dumps(state)
+
+
+# ================= Gemini =================
+
+
+class TestGeminiDecisions:
+    """The real ``litellm.adecisions`` with only the HTTP post faked, so a change in
+    litellm's Gemini request, pricing or key check fails here."""
+
+    _PAYLOAD = {
+        "answers": {"is_urgent": {"type": "noul", "noul": 0.9}},
+        "usage": {"total_input_tokens": 100, "total_output_tokens": 5},
+    }
+
+    @pytest.fixture
+    def posted(self, monkeypatch) -> list[str]:
+        urls: list[str] = []
+
+        async def post(handler, url, **kwargs):
+            urls.append(url)
+            return httpx.Response(
+                200, json=self._PAYLOAD, request=httpx.Request("POST", url)
+            )
+
+        monkeypatch.setattr(AsyncHTTPHandler, "post", post)
+        return urls
+
+    def test_defaults(self):
+        assert GeminiDecisions("gemini-decision-1").provider_name == "gemini"
+
+    async def test_calls_googles_decisions_endpoint(self, posted):
+        model = GeminiDecisions("gemini-decision-1", api_key="test-key")
+        resp = await model.aask("Help!", DecisionSchema(predicate=[IS_URGENT]))
+        assert posted == ["https://generativelanguage.googleapis.com/v1beta/decisions"]
+        assert resp.structured[IS_URGENT].probability == pytest.approx(0.9)
+        assert resp.model_name == "gemini/gemini-decision-1"
+        assert resp.input_tokens == 100
+
+    async def test_cost_is_input_tokens_only(self, posted):
+        # litellm lists gemini-decision-1 at 1e-07 per input token and no output price
+        model = GeminiDecisions("gemini-decision-1", api_key="test-key")
+        resp = await model.aask("Help!", DecisionSchema(predicate=[IS_URGENT]))
+        assert resp.cost == pytest.approx(100 * 1e-07)
+
+    async def test_cost_is_litellms_response_cost(self, make_model):
+        model, _ = make_model(
+            respond(cost=0.002), cls=GeminiDecisions, model_name="gemini-decision-1"
+        )
+        resp = await model.aask("Help!", Triage)
+        assert resp.cost == 0.002
+
+    async def test_api_base_without_api_key_is_refused_before_sending(self, posted):
+        # litellm will not send the shared Google key to a custom host
+        model = GeminiDecisions("gemini-decision-1", api_base="https://proxy.example")
+        with pytest.raises(DecisionProviderError, match="explicit api_key"):
+            await model.aask("Help!", DecisionSchema(predicate=[IS_URGENT]))
+        assert posted == []

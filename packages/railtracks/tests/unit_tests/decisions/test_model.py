@@ -22,6 +22,7 @@ from railtracks.decisions import (
     DecisionProviderRefusalError,
     DecisionProviderTimeoutError,
     DecisionResponse,
+    GeminiDecisions,
     OpenAIDecisions,
     OpenRouterDecisions,
     SchemaDefinitionError,
@@ -492,7 +493,8 @@ class TestClientCleanup:
         assert seen["handler"] not in cache.cache_dict.values()
 
     @pytest.mark.parametrize(
-        "cls", [TypeSafeDecisions, OpenRouterDecisions, OpenAIDecisions]
+        "cls",
+        [TypeSafeDecisions, OpenRouterDecisions, OpenAIDecisions, GeminiDecisions],
     )
     def test_closes_the_client_adecisions_creates(self, cls, monkeypatch):
         """litellm.adecisions builds and caches the client itself, so a change to the
