@@ -174,7 +174,7 @@ _NODE_JOIN_CTE = """
       GROUP BY scope_id, node_id
     )"""
 
-#: Middleware name per ``middleware_type_id``, the only place a name is recorded.
+#: Middleware name per session and ``middleware_type_id``, the only place a name is recorded.
 #:
 #: ``middleware.creation`` is the *sole* event carrying ``middleware_name``:
 #: every other middleware event — invocation, response, failure, guard decision —
@@ -183,19 +183,19 @@ _NODE_JOIN_CTE = """
 #: search for one matches only its creations: 81 rows on a stream where that
 #: middleware ran 79 times.
 #:
-#: Grouped by the join key, and **globally rather than per session**, for the two
-#: reasons :func:`_middleware_rows_cte` documents: a shared middleware gets a
-#: creation event in every session it runs in, and a session whose own creation
-#: is missing should still resolve. Shared by the middleware endpoints and the
-#: event log so the two cannot disagree about which events belong to a name.
+#: Every middleware announces itself once in each session it runs in, before its
+#: first event there, so a session's own creation names all of its events. Join on
+#: ``scope_id`` as well as ``type_id``. Shared by the middleware endpoints, the
+#: shield markers and the event log so they cannot disagree about a name.
 _MIDDLEWARE_NAME_CTE = """
     mw_names AS (
-      SELECT middleware_type_id         AS type_id,
-             ANY_VALUE(middleware_name) AS middleware_name
+      SELECT scope_id,
+             CAST(middleware_type_id AS VARCHAR) AS type_id,
+             ANY_VALUE(middleware_name)          AS middleware_name
       FROM middleware
       WHERE event_type = 'middleware.creation'
         AND middleware_type_id IS NOT NULL
-      GROUP BY middleware_type_id
+      GROUP BY scope_id, middleware_type_id
     )"""
 
 #: Model name/provider per (session, LLM), grouped by the join key so a

@@ -158,7 +158,8 @@ def _event_rows_cte() -> str:
              r.payload_bytes
       FROM ev_raw r
       LEFT JOIN mw_names nm
-        ON nm.type_id = r.mw_type_id
+        ON nm.scope_id = r.session_id
+       AND nm.type_id = r.mw_type_id
     )"""
     )
 

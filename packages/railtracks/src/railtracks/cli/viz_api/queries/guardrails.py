@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ._common import _parse_json, _rows
+from ._common import _MIDDLEWARE_NAME_CTE, _parse_json, _rows
 
 if TYPE_CHECKING:
     from duckdb import DuckDBPyConnection
@@ -28,15 +28,16 @@ def list_guardrails_by_node(
     above a JSON dump of its own decision.
 
     The name is one join away: the guard event's ``parent_middleware_type_id``
-    names the middleware, and ``middleware.creation`` declares it. That join is
-    global and grouped by the type_id, for the reasons the middleware CTE
-    documents: a shared guard gets a creation event in every session it runs in,
-    so an ungrouped join fans each guard event out once per session.
+    names the middleware, and the session's own ``middleware.creation`` declares
+    it, through :data:`_MIDDLEWARE_NAME_CTE`.
 
     ``meta`` is now the decision's own ``meta`` and nothing else.
     """
-    sql = """
-    WITH guards AS (
+    sql = (
+        "WITH "
+        + _MIDDLEWARE_NAME_CTE
+        + """,
+    guards AS (
       SELECT scope_id,
              event_type,
              CAST(spatial_parent_node_id AS VARCHAR)       AS node_id,
@@ -49,26 +50,19 @@ def list_guardrails_by_node(
           'middleware.guard.input.response',
           'middleware.guard.output.response'
         )
-    ),
-    rail_names AS (
-      -- Grouped by the join key, and deliberately not scoped to this session:
-      -- see the docstring.
-      SELECT CAST(middleware_type_id AS VARCHAR) AS type_id,
-             ANY_VALUE(middleware_name)          AS middleware_name
-      FROM middleware
-      WHERE event_type = 'middleware.creation'
-        AND middleware_type_id IS NOT NULL
-      GROUP BY middleware_type_id
     )
     SELECT g.node_id,
            g.event_type,
            g.decision_json,
-           rn.middleware_name AS rail_name,
+           nm.middleware_name AS rail_name,
            g.timestamp
     FROM guards g
-    LEFT JOIN rail_names rn USING (type_id)
+    LEFT JOIN mw_names nm
+      ON nm.scope_id = g.scope_id
+     AND nm.type_id = g.type_id
     ORDER BY g.timestamp ASC
     """
+    )
     result: dict[str, list[dict[str, Any]]] = {}
     guard_rows = _rows(
         con,

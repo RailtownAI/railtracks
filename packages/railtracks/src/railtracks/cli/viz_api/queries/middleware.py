@@ -135,19 +135,8 @@ def _middleware_rows_cte() -> str:
     Four things are resolved here so the listing, its count and its stats read
     one definition:
 
-    * **Name**, from ``middleware.creation`` joined on ``middleware_type_id`` and
-      **grouped by it**. The grouping is required, not tidiness: one middleware
-      object is shared by every run, so its type_id gets a creation event in every
-      session it runs in, and an ungrouped join would fan each of its events out
-      once per session in the store. The join is global rather than
-      session-scoped so a session whose own creation is missing still resolves,
-      as it does for stores recorded by releases that announced a shared
-      middleware only in the first session of a process.
-
-      It stays a ``LEFT`` join with a fallback label anyway. An unresolvable
-      middleware should appear as an unnamed row rather than vanish — a stream
-      truncated mid-session is the case, and silently dropping its events would
-      under-report every count on the page.
+    * **Name**, from the session's own ``middleware.creation``, per
+      :data:`_MIDDLEWARE_NAME_CTE`.
 
     * **Kind and band**, per :data:`_MIDDLEWARE_KIND_CASE`, over every event for
       the type_id regardless of the request's filters.
@@ -235,10 +224,7 @@ def _middleware_rows_cte() -> str:
              -- is a per-process UUID, so the session is what makes it unique.
              ev.scope_id || '|' ||
                CAST(ev.parent_middleware_invoke_id AS VARCHAR)   AS invocation_key,
-             COALESCE(nm.middleware_name,
-                      'middleware ' || SUBSTR(CAST(ev.parent_middleware_type_id
-                                                   AS VARCHAR), 1, 8))
-                                                               AS middleware_name,
+             nm.middleware_name,
              COALESCE(kd.kind, {_KIND_NODE_WRAPPER_LITERAL})   AS kind,
              COALESCE(kd.band, {_BAND_NODE_LITERAL})           AS band,
              ev.spatial_parent_node_id                         AS node_id,
@@ -248,7 +234,9 @@ def _middleware_rows_cte() -> str:
              ev.exception_message,
              ev.raised_here
       FROM mw_events ev
-      LEFT JOIN mw_names nm ON nm.type_id = ev.parent_middleware_type_id
+      LEFT JOIN mw_names nm
+        ON nm.scope_id = ev.scope_id
+       AND nm.type_id = CAST(ev.parent_middleware_type_id AS VARCHAR)
       LEFT JOIN mw_kinds kd ON kd.type_id = ev.parent_middleware_type_id
     )"""
     )
