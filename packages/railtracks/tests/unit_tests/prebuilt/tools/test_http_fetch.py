@@ -1,8 +1,9 @@
 import socket
 import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import litellm
@@ -39,22 +40,31 @@ def public_dns(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
 
 
-def _mock_client(text=_SAMPLE_HTML, raise_error=None):
-    response = MagicMock()
-    response.text = text
-    response.is_redirect = False
-    if raise_error is not None:
-        response.raise_for_status.side_effect = raise_error
-    else:
-        response.raise_for_status.return_value = None
+@contextmanager
+def _stub_client(
+    text: str = _SAMPLE_HTML,
+    status_code: int = 200,
+    error: Exception | None = None,
+) -> Iterator[MagicMock]:
+    """Give every `httpx.AsyncClient` a transport that serves `text` and record its arguments.
 
-    client = MagicMock()
-    client.get = AsyncMock(return_value=response)
+    The class itself stays real because litellm checks clients with `isinstance`.
+    """
 
-    cm = MagicMock()
-    cm.__aenter__ = AsyncMock(return_value=client)
-    cm.__aexit__ = AsyncMock(return_value=False)
-    return cm
+    def handler(request: httpx.Request) -> httpx.Response:
+        if error is not None:
+            raise error
+        return httpx.Response(status_code, text=text, request=request)
+
+    real_init = httpx.AsyncClient.__init__
+
+    def init(self: httpx.AsyncClient, *args: object, **kwargs: object) -> None:
+        real_init(self, *args, transport=httpx.MockTransport(handler), **kwargs)
+
+    with patch.object(
+        httpx.AsyncClient, "__init__", autospec=True, side_effect=init
+    ) as client_init:
+        yield client_init
 
 
 class _PageHandler(BaseHTTPRequestHandler):
@@ -102,7 +112,7 @@ def test_satisfies_fetch_backend_protocol():
 
 
 async def test_fetch_extracts_clean_text():
-    with patch("httpx.AsyncClient", return_value=_mock_client()):
+    with _stub_client():
         result = await HttpFetch().fetch("https://example.com")
 
     assert result.is_error is False
@@ -111,8 +121,7 @@ async def test_fetch_extracts_clean_text():
 
 
 async def test_fetch_http_error_is_not_raised():
-    error = httpx.HTTPStatusError("404", request=MagicMock(), response=MagicMock())
-    with patch("httpx.AsyncClient", return_value=_mock_client(raise_error=error)):
+    with _stub_client(status_code=404):
         result = await HttpFetch().fetch("https://example.com/missing")
 
     assert result.is_error is True
@@ -120,8 +129,7 @@ async def test_fetch_http_error_is_not_raised():
 
 
 async def test_fetch_timeout_is_not_raised():
-    error = httpx.TimeoutException("timed out")
-    with patch("httpx.AsyncClient", return_value=_mock_client(raise_error=error)):
+    with _stub_client(error=httpx.ReadTimeout("timed out")):
         result = await HttpFetch().fetch("https://example.com/slow")
 
     assert result.is_error is True
@@ -129,7 +137,7 @@ async def test_fetch_timeout_is_not_raised():
 
 
 async def test_fetch_empty_extraction_reports_error():
-    with patch("httpx.AsyncClient", return_value=_mock_client(text="<html></html>")):
+    with _stub_client(text="<html></html>"):
         result = await HttpFetch().fetch("https://example.com/blank")
 
     assert result.is_error is True
@@ -186,10 +194,11 @@ async def test_fetch_follows_a_relative_redirect(local_server, monkeypatch):
 @pytest.mark.parametrize("ssl_verify,expected", [(True, True), (False, False)])
 async def test_fetch_matches_litellm_ssl_verify(monkeypatch, ssl_verify, expected):
     monkeypatch.setattr(litellm, "ssl_verify", ssl_verify)
-    with patch("httpx.AsyncClient", return_value=_mock_client()) as client_cls:
-        await HttpFetch().fetch("https://example.com")
+    with _stub_client() as client_init:
+        result = await HttpFetch().fetch("https://example.com")
 
-    assert client_cls.call_args.kwargs["verify"] is expected
+    assert result.is_error is False
+    assert client_init.call_args.kwargs["verify"] is expected
 
 
 async def test_fetch_malformed_port_is_not_raised():

@@ -1831,6 +1831,174 @@ def test_entry_point_blocked_before_it_ran_is_still_flagged(
     assert (graph_node["id"], graph_node["is_entry_point"]) == ("guarded", True)
 
 
+_ERROR_SESSION = "66666666-6666-4666-8666-666666666666"
+
+
+def _raised(name: str) -> dict[str, object]:
+    return {
+        "exception_name": name,
+        "exception_message": f"{name} message",
+        "traceback": f"{name} traceback",
+    }
+
+
+def _node_outcome(
+    client: TestClient, tmp_path: Path, node_type: str, *outcome: dict[str, object]
+) -> dict[str, object]:
+    """Seed one node that ends with the ``outcome`` events, one second apart, and
+    return its detail once the tree and the graph agree with its status."""
+    root = {
+        "parent_type": "node",
+        "parent_node_id": "node",
+        "spatial_parent_type": "node",
+        "spatial_parent_node_id": None,
+    }
+    _write_events(
+        tmp_path,
+        _ERROR_SESSION,
+        _event(
+            "session.started",
+            "session.started",
+            _ERROR_SESSION,
+            {"session_id": _ERROR_SESSION},
+        ),
+        _event(
+            "node.creation",
+            "node.creation",
+            _ERROR_SESSION,
+            {"node_id": "node", "name": "node", "node_type": node_type},
+        ),
+        _event(
+            "node.invocation",
+            "node.invocation",
+            _ERROR_SESSION,
+            {**root, "args": [], "kwargs": {}},
+        ),
+        *(
+            _event(
+                f"outcome-{second}",
+                str(event["event_type"]),
+                _ERROR_SESSION,
+                {**root, **{k: v for k, v in event.items() if k != "event_type"}},
+                stamp=f"2026-01-01T00:00:0{second}+00:00",
+            )
+            for second, event in enumerate(outcome, start=1)
+        ),
+    )
+    session_url = f"/api/v2/sessions/{_ERROR_SESSION}"
+    detail = client.get(f"{session_url}/nodes/node").json()
+    [tree_node] = client.get(session_url).json()["tree"]
+    [graph_node] = client.get(f"{session_url}/graph").json()["nodes"]
+    assert graph_node["status"] == detail["status"]
+    assert tree_node["failed"] == (detail["status"] == "failure")
+    return detail
+
+
+@pytest.mark.parametrize("node_type", ["Agent", "Tool"])
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        pytest.param(
+            [
+                {"event_type": "node.failure", **_raised("ValueError")},
+                {
+                    "event_type": "node.destruction",
+                    "status": "failure",
+                    **_raised("ValueError"),
+                },
+            ],
+            "ValueError",
+            id="raised",
+        ),
+        pytest.param(
+            [
+                {"event_type": "node.failure", **_raised("ValueError")},
+                {
+                    "event_type": "node.destruction",
+                    "status": "failure",
+                    **_raised("RuntimeError"),
+                },
+            ],
+            "RuntimeError",
+            id="middleware-changed-the-exception",
+        ),
+        pytest.param(
+            [
+                {
+                    "event_type": "node.destruction",
+                    "status": "failure",
+                    **_raised("VerifierRejectedError"),
+                },
+            ],
+            "VerifierRejectedError",
+            id="stopped-before-it-ran",
+        ),
+        pytest.param(
+            [
+                {"event_type": "node.failure", **_raised("ValueError")},
+                {"event_type": "node.failure", **_raised("KeyError")},
+            ],
+            "KeyError",
+            id="cancelled-during-a-retry",
+        ),
+    ],
+)
+def test_failed_node_detail_has_the_exception_that_ended_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    node_type: str,
+    outcome: list[dict[str, object]],
+    expected: str,
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    detail = _node_outcome(TestClient(app), tmp_path, node_type, *outcome)
+
+    assert detail["status"] == "failure"
+    assert detail["error"] == {
+        "name": expected,
+        "message": f"{expected} message",
+        "traceback": f"{expected} traceback",
+    }
+    assert detail["tool_output"] is None
+
+
+def test_node_that_recovered_on_a_retry_is_a_success_without_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+
+    detail = _node_outcome(
+        TestClient(app),
+        tmp_path,
+        "Tool",
+        {"event_type": "node.failure", **_raised("ValueError")},
+        {"event_type": "node.response", "response": 19.99},
+        {"event_type": "node.destruction", "status": "success", "response": 19.99},
+    )
+
+    assert (detail["status"], detail["error"]) == ("success", None)
+    assert detail["tool_output"] == 19.99
+
+
+def test_tool_that_returns_an_error_shaped_dict_has_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    response = {"type": "InventoryStatus", "message": "X-42 is in stock"}
+
+    detail = _node_outcome(
+        TestClient(app),
+        tmp_path,
+        "Tool",
+        {"event_type": "node.response", "response": response},
+        {"event_type": "node.destruction", "status": "success", "response": response},
+    )
+
+    assert (detail["status"], detail["error"]) == ("success", None)
+    assert detail["tool_output"] == response
+
+
 _COST_SESSION = "33333333-3333-4333-8333-333333333333"
 _IDLE_SESSION = "44444444-4444-4444-8444-444444444444"
 
