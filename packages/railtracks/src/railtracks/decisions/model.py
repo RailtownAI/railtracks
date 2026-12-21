@@ -78,7 +78,7 @@ class DecisionModel:
     """A System One model client: answers any ``DecisionSchema`` through ``litellm.adecisions``.
 
     Create a provider subclass (``TypeSafeDecisions``, ``OpenRouterDecisions``,
-    ``OpenAIDecisions``), not this base class.
+    ``OpenAIDecisions``, ``GeminiDecisions``), not this base class.
 
     Attributes:
         provider_prefix: litellm's provider name, prefixed to the model name
