@@ -1,10 +1,12 @@
 import inspect
 import types
 from abc import ABC, abstractmethod
+from enum import Enum
 from typing import Any, List, Literal, Optional, Set, Tuple, Union, get_origin
 
 from pydantic import BaseModel
 
+from ._annotations import enum_parameter, model_parameter, validate_nested_types
 from .docstring_parser import param_from_python_type
 from .parameters import (
     ArrayParameter,
@@ -149,18 +151,7 @@ class PydanticModelHandler(ParameterHandler):
         description: Optional[str],
         required: bool,
     ) -> Parameter:
-        schema = param_annotation.model_json_schema()
-        inner_params = parse_model_properties(schema)
-
-        # Use ObjectParameter instead of deprecated PydanticParameter
-        return ObjectParameter(
-            name=param_name,
-            properties=inner_params,
-            description=description,
-            required=required,
-            additional_properties=schema.get("additionalProperties", False),
-            default=schema.get("default"),
-        )
+        return model_parameter(param_annotation, param_name, description, required)
 
 
 class SequenceParameterHandler(ParameterHandler):
@@ -278,10 +269,22 @@ class DefaultParameterHandler(ParameterHandler):
         if isinstance(param_annotation, Parameter):
             return param_annotation  # pass-through if already a Parameter
 
-        mapped_type = ParameterType.from_python_type(param_annotation).value
+        if isinstance(param_annotation, type) and issubclass(param_annotation, Enum):
+            return enum_parameter(param_annotation, param_name, description, required)
+
+        if param_annotation is not inspect.Parameter.empty:
+            validate_nested_types(param_annotation)
+        if (
+            param_annotation is Any
+            or param_annotation is inspect.Parameter.empty
+            or not isinstance(param_annotation, type)
+        ):
+            param_type = ParameterType.OBJECT
+        else:
+            param_type = ParameterType.from_python_type(param_annotation, strict=True)
         return Parameter(
             name=param_name,
-            param_type=mapped_type,
+            param_type=param_type,
             description=description,
             required=required,
         )

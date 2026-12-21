@@ -12,6 +12,17 @@ from railtracks.built_nodes.function.node import (
     function_node,
 )
 from railtracks.exceptions import NodeCreationError
+from railtracks.llm.tools.tool import ToolCreationError
+
+
+def test_runtime_node_allows_unsupported_annotation_until_used_as_tool():
+    def entry(payload: bytes):
+        return payload
+
+    node = function_node(entry)
+    assert node(b"hello") == b"hello"
+    with pytest.raises(ToolCreationError, match="payload.*bytes"):
+        node.node_type.tool_info()
 
 
 class _SimpleCalc:
