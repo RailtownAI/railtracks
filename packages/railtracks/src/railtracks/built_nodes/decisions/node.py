@@ -41,7 +41,8 @@ def decision_node(
     Args:
         name (str | None): The node and tool name. Defaults to "Decision".
         model (DecisionModel): The decision model, e.g. `rt.decisions.TypeSafeDecisions`,
-            `rt.decisions.OpenRouterDecisions` or `rt.decisions.OpenAIDecisions`.
+            `rt.decisions.OpenRouterDecisions`, `rt.decisions.OpenAIDecisions` or
+            `rt.decisions.GeminiDecisions`.
         schema (DecisionSchema): The questions to answer, as a `DecisionSchema`;
             every model answers any schema.
         description (str | None): The tool description an agent sees. Defaults to a

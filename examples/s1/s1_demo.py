@@ -8,8 +8,8 @@ single forward pass, typically in well under a second.
 This example triages support tickets. It covers every S1 vendor railtracks supports;
 switching is one line:
 
-1. the model   -> `rt.decisions.TypeSafeDecisions` (Jev), `OpenRouterDecisions` or `OpenAIDecisions`
-                  (gpt-6-luna)
+1. the model   -> `rt.decisions.TypeSafeDecisions` (Jev), `OpenRouterDecisions`,
+                  `OpenAIDecisions` (gpt-6-luna) or `GeminiDecisions` (gemini-decision-1)
 2. the schema  -> named question objects grouped in a `DecisionSchema`; every
                   vendor answers the same schema
 3. the node    -> `rt.decision_node`, the S1 counterpart of `rt.agent_node`
@@ -39,6 +39,7 @@ jev = rt.decisions.OpenRouterDecisions(
 # The same schema works on every vendor; swap the model above for one of these:
 # jev = rt.decisions.TypeSafeDecisions(model_name="jev-latest")  # TYPESAFE_API_KEY
 # jev = rt.decisions.OpenAIDecisions(model_name="gpt-6-luna")  # OPENAI_API_KEY
+# jev = rt.decisions.GeminiDecisions(model_name="gemini-decision-1")  # GEMINI_API_KEY
 
 ##### 2. The schema: named questions, grouped by kind #####
 

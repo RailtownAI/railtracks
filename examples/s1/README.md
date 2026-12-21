@@ -13,6 +13,7 @@ Every vendor answers the same `rt.decisions.DecisionSchema`, so switching is a o
 | `TypeSafeDecisions` | TypeSafe's Jev (`jev-latest`) | `TYPESAFE_API_KEY` (required) | `TYPESAFE_API_BASE` overrides the URL; text and JSON input only |
 | `OpenRouterDecisions` | System One models on OpenRouter (`typesafe/jev-1.13`) | `OPENROUTER_API_KEY` (required) | `OPENROUTER_API_BASE` overrides the URL; text and JSON input only |
 | `OpenAIDecisions` | OpenAI's Decisions API (`gpt-6-luna`, public beta) | `OPENAI_API_KEY` (required) | `OPENAI_BASE_URL` overrides the URL; text and JSON input only; bills input tokens only |
+| `GeminiDecisions` | Google's Gemini Decisions API (`gemini-decision-1`) | `GEMINI_API_KEY` or `GOOGLE_API_KEY` (required) | `GEMINI_API_BASE` overrides the URL; text and JSON input only |
 
 Each class also takes `api_key=`, `api_base=`, `timeout=` (seconds, default 30) and `retry_approach=`.
 
