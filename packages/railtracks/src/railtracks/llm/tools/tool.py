@@ -31,7 +31,7 @@ from .parameter_handlers import (
     UnionParameterHandler,
 )
 from .parameters import Parameter
-from .schema_parser import parse_json_schema_to_parameter
+from .schema_parser import inline_local_refs, parse_json_schema_to_parameter
 from .typing_utils import resolve_type_hints
 
 # OpenAI and Anthropic both require tool names to match ^[a-zA-Z0-9_-]{1,64}$.
@@ -134,6 +134,7 @@ class Tool:
         if (
             isinstance(parameters, dict) and len(parameters) > 0
         ):  # if parameters is a JSON-output_schema, convert into Parameter objects
+            parameters = inline_local_refs(parameters)
             props = parameters["properties"]
             required_fields = list(parameters.get("required", []))
             if not props and required_fields:
@@ -338,6 +339,7 @@ class Tool:
                 ],
             )
 
+        input_schema = inline_local_refs(input_schema)
         properties = input_schema.get("properties", {})
         try:
             if not isinstance(properties, dict):

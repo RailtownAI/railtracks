@@ -4,13 +4,15 @@ Tests for the Tool class.
 This module contains tests for railtracks.llm.tools.tool.Tool.
 """
 
+import json
 import warnings
 from decimal import Decimal
 from enum import Enum
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, create_model
 from railtracks.llm.tools import Parameter, Tool
 from railtracks.llm.tools.tool import ToolCreationError, to_tool_name
 
@@ -518,3 +520,52 @@ class TestToolFromMCP:
             match="failed to parse schema for parameter 'value'",
         ):
             Tool.from_mcp(mcp_tool)
+
+
+class _LineItem(BaseModel):
+    sku: str
+    qty: int
+
+
+class _Order(BaseModel):
+    items: list[_LineItem]
+    gift: Optional[_LineItem] = None
+
+
+class TestNestedModelReferences:
+    """A nested model reaches the parsers as a ``$ref`` into ``$defs``."""
+
+    EXPECTED_ITEM = {
+        "type": "object",
+        "properties": {"sku": {"type": "string"}, "qty": {"type": "integer"}},
+        "additionalProperties": False,
+        "required": ["sku", "qty"],
+    }
+
+    def _assert_order_schema(self, order_schema):
+        assert "$ref" not in json.dumps(order_schema)
+        assert order_schema["properties"]["items"]["items"] == self.EXPECTED_ITEM
+        assert self.EXPECTED_ITEM in order_schema["properties"]["gift"]["anyOf"]
+
+    def test_function_argument_model(self):
+        def place_order(order: _Order) -> str:
+            """Place an order.
+
+            Args:
+                order: The order to place.
+            """
+            return "ok"
+
+        (param,) = Tool.from_function(place_order).parameters
+        self._assert_order_schema(param.to_json_schema())
+
+    def test_mcp_input_schema(self):
+        args = create_model("place_orderArguments", order=(_Order, ...))
+        mcp_tool = SimpleNamespace(
+            name="place_order",
+            description="Place an order.",
+            inputSchema=args.model_json_schema(),
+        )
+
+        (param,) = Tool.from_mcp(mcp_tool).parameters
+        self._assert_order_schema(param.to_json_schema())

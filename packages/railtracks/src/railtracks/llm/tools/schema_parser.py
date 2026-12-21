@@ -8,6 +8,36 @@ from .parameters import (
     UnionParameter,
 )
 
+_DEFS_PREFIX = "#/$defs/"
+
+
+def inline_local_refs(schema: dict) -> dict:
+    """Return a copy of ``schema`` with each ``#/$defs/<name>`` reference replaced
+    by the definition it points to (keys next to the ``$ref`` win).
+
+    The parsers below read one property's schema at a time, away from the
+    ``$defs`` of the full schema, so a ``$ref`` left inside a property cannot be
+    resolved by them or by the model that receives the tool schema. A definition
+    that refers to itself keeps its ``$ref``, and ``allOf`` lists are left as they
+    are for the ``allOf`` handlers.
+    """
+    defs = schema.get("$defs", {})
+
+    def resolve(node, stack: frozenset):
+        if isinstance(node, list):
+            return [resolve(item, stack) for item in node]
+        if not isinstance(node, dict):
+            return node
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith(_DEFS_PREFIX):
+            name = ref[len(_DEFS_PREFIX) :]
+            if name in defs and name not in stack:
+                rest = {k: v for k, v in node.items() if k != "$ref"}
+                return {**resolve(defs[name], stack | {name}), **resolve(rest, stack)}
+        return {k: v if k == "allOf" else resolve(v, stack) for k, v in node.items()}
+
+    return resolve(schema, frozenset())
+
 
 def _extract_param_type(prop_schema: dict) -> str | list:
     param_type = prop_schema.get("type", None)
@@ -284,6 +314,7 @@ def parse_model_properties(schema: dict) -> list[Parameter]:
     Given a JSON schema (usually from BaseModel.model_json_schema()),
     returns a set of Parameter objects representing the top-level properties.
     """
+    schema = inline_local_refs(schema)
     required_fields = schema.get("required", [])
     nested_models = _parse_model_defs(schema.get("$defs", {}))
     return _parse_main_properties(
