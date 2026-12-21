@@ -27,7 +27,6 @@ from ..models import (
 from ._common import (
     _MIDDLEWARE_NAME_CTE,
     _NODE_JOIN_CTE,
-    _NODE_SPAN_CTE,
     _SESSION_JOIN_CTE,
     _in_clause,
     _order_clause,
@@ -153,13 +152,9 @@ def _middleware_rows_cte() -> str:
     * **Kind and band**, per :data:`_MIDDLEWARE_KIND_CASE`, over every event for
       the type_id regardless of the request's filters.
 
-    * **The node**, which middleware events do not carry directly. Node-band
-      events name it under ``spatial_parent_node_id``; LLM-band events name only
-      the LLM invocation they wrapped, under ``spatial_parent_llm_invoke_id``, and
-      the ``llm.*`` events for that invocation name the node — the same hop the
-      event log makes. Grouped by the join key, like every join here. When the hop
-      finds nothing, :data:`_NODE_SPAN_CTE` supplies the node that was running;
-      see there for why that is a containment test and not a nearest-preceding one.
+    * **The node**, read from ``spatial_parent_node_id``. Every middleware event
+      records the node it ran for, including model-call middleware, which also
+      names the model call it wrapped.
 
     * **The decision**, flattened out of the ``decision`` payload into ``action``
       and ``reason``. Only ``middleware.guard.*.response`` carries one; every
@@ -189,8 +184,6 @@ def _middleware_rows_cte() -> str:
     return (
         _MIDDLEWARE_NAME_CTE
         + ","
-        + _NODE_SPAN_CTE
-        + ","
         + f"""
     mw_kinds AS (
       SELECT parent_middleware_type_id           AS type_id,
@@ -201,16 +194,6 @@ def _middleware_rows_cte() -> str:
       WHERE parent_middleware_type_id IS NOT NULL
       GROUP BY parent_middleware_type_id
     ),
-    mw_llm_nodes AS (
-      SELECT scope_id,
-             parent_llm_invoke_id                AS llm_invoke_id,
-             ANY_VALUE(spatial_parent_node_id)   AS node_id
-      FROM llm
-      WHERE event_type IN ('llm.invocation', 'llm.response', 'llm.failure')
-        AND parent_llm_invoke_id IS NOT NULL
-        AND spatial_parent_node_id IS NOT NULL
-      GROUP BY scope_id, parent_llm_invoke_id
-    ),
     mw_events AS (
       SELECT ev.event_id,
              ev.event_type,
@@ -219,7 +202,6 @@ def _middleware_rows_cte() -> str:
              ev.parent_middleware_type_id,
              ev.parent_middleware_invoke_id,
              ev.spatial_parent_node_id,
-             ev.spatial_parent_llm_invoke_id,
              -- Verifier decisions ('accept'/'decline' + `overridden`) are
              -- normalized onto the guard vocabulary ('allow'/'transform'/'block')
              -- here, so every downstream aggregate reads one vocabulary.
@@ -242,19 +224,6 @@ def _middleware_rows_cte() -> str:
       FROM middleware ev
       WHERE ev.parent_middleware_type_id IS NOT NULL
     ),
-    -- The innermost node invocation open when the event fired, for the events that
-    -- name no node and whose LLM invocation produced no `llm.*` to hop through.
-    mw_enclosing AS (
-      SELECT e.event_id,
-             s.node_id,
-             ROW_NUMBER() OVER (PARTITION BY e.event_id ORDER BY s.opened_at DESC) AS depth
-      FROM mw_events e
-      JOIN node_spans s
-        ON s.scope_id = e.scope_id
-       AND e.timestamp >= s.opened_at
-       AND (s.closed_at IS NULL OR e.timestamp <= s.closed_at)
-      WHERE e.spatial_parent_node_id IS NULL
-    ),
     m AS (
       SELECT ev.event_id,
              ev.event_type,
@@ -272,19 +241,13 @@ def _middleware_rows_cte() -> str:
                                                                AS middleware_name,
              COALESCE(kd.kind, {_KIND_NODE_WRAPPER_LITERAL})   AS kind,
              COALESCE(kd.band, {_BAND_NODE_LITERAL})           AS band,
-             COALESCE(ev.spatial_parent_node_id,
-                      ln.node_id,
-                      en.node_id)                              AS node_id,
+             ev.spatial_parent_node_id                         AS node_id,
              ev.action,
              ev.reason,
              ev.is_failure,
              ev.exception_message,
              ev.raised_here
       FROM mw_events ev
-      LEFT JOIN mw_llm_nodes ln
-        ON ln.scope_id = ev.scope_id
-       AND ln.llm_invoke_id = ev.spatial_parent_llm_invoke_id
-      LEFT JOIN mw_enclosing en ON en.event_id = ev.event_id AND en.depth = 1
       LEFT JOIN mw_names nm ON nm.type_id = ev.parent_middleware_type_id
       LEFT JOIN mw_kinds kd ON kd.type_id = ev.parent_middleware_type_id
     )"""

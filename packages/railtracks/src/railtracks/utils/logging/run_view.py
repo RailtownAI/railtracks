@@ -68,7 +68,7 @@ class _Run:
     nodes: dict[str, _Node] = field(default_factory=dict)
     # ids of the nodes running right now
     running: set[str] = field(default_factory=set)
-    # LLM and middleware invoke ids -> the node they ran in
+    # middleware invoke ids -> the node they ran in
     owners: dict[str, str] = field(default_factory=dict)
     # what the entry point returned, shown under the run's closing line
     result: str | None = None
@@ -149,10 +149,8 @@ def _track(run: _Run, event: Event) -> None:
         _track_node(run, event_type, payload)
     elif event_type == "llm.creation":
         run.models[payload["llm_id"]] = payload["model_name"]
-    elif event_type.startswith("llm."):
-        run.owners[payload["parent_llm_invoke_id"]] = payload["spatial_parent_node_id"]
     elif event_type.startswith("middleware.") and event_type != "middleware.creation":
-        owner = _owner(run, payload)
+        owner = _owner(payload)
         if owner is not None:
             run.owners[payload["parent_middleware_invoke_id"]] = owner
 
@@ -214,7 +212,7 @@ def _render(run: _Run, event: Event) -> _Line | None:
             logging.DEBUG,
             _nested_depth(run, event.payload),
             text,
-            _owner(run, event.payload),
+            _owner(event.payload),
         )
     return None
 
@@ -286,12 +284,12 @@ def _llm_response(run: _Run, payload: dict[str, Any]) -> _Line:
     text = Text.assemble(
         (f"◆ {_model_name(run, payload)}", "cyan"), (_llm_stats(payload), "dim")
     )
-    return _Line(logging.INFO, _nested_depth(run, payload), text, _owner(run, payload))
+    return _Line(logging.INFO, _nested_depth(run, payload), text, _owner(payload))
 
 
 def _llm_failure(run: _Run, payload: dict[str, Any]) -> _Line:
     text = Text(f"✗ {_model_name(run, payload)} failed: {_exception(payload)}", "red")
-    return _Line(logging.ERROR, _nested_depth(run, payload), text, _owner(run, payload))
+    return _Line(logging.ERROR, _nested_depth(run, payload), text, _owner(payload))
 
 
 _RENDERERS: dict[str, Callable[[_Run, dict[str, Any]], _Line | None]] = {
@@ -318,7 +316,7 @@ def _render_middleware(
     """
     name = run.middleware_names.get(payload["parent_middleware_type_id"], "middleware")
     depth = _nested_depth(run, payload)
-    owner = _owner(run, payload)
+    owner = _owner(payload)
 
     if event_type.endswith(".failure"):
         text = Text(f"✗ {name} failed: {_exception(payload)}", "red")
@@ -356,17 +354,13 @@ def _branch(run: _Run, node_id: str | None) -> _Node | None:
     return None
 
 
-def _owner(run: _Run, payload: dict[str, Any]) -> str | None:
+def _owner(payload: dict[str, Any]) -> str | None:
     """The node an LLM, middleware, or context event happened in."""
-    node_id = payload.get("spatial_parent_node_id")
-    if node_id is not None:
-        return node_id
-    llm_invoke_id = payload.get("spatial_parent_llm_invoke_id")
-    return run.owners.get(llm_invoke_id) if llm_invoke_id is not None else None
+    return payload.get("spatial_parent_node_id")
 
 
 def _nested_depth(run: _Run, payload: dict[str, Any]) -> int:
-    owner = _owner(run, payload)
+    owner = _owner(payload)
     if owner is None:
         return 1
     node = run.nodes.get(owner)

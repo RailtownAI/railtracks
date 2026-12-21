@@ -66,7 +66,6 @@ class NodeInternalsCollector:
 
 
 def _fold(events: list[Event]) -> dict[str, dict[str, Any]]:
-    llm_owner = _llm_call_owners(events)
     models = _model_identities(events)
     middleware_names = {
         e.payload["middleware_type_id"]: e.payload["middleware_name"]
@@ -106,7 +105,7 @@ def _fold(events: list[Event]) -> dict[str, dict[str, Any]]:
                 )
 
         elif event_type.startswith("middleware.guard."):
-            node_id = llm_owner.get(payload.get("spatial_parent_llm_invoke_id"))
+            node_id = payload.get("spatial_parent_node_id")
             if node_id is not None:
                 entry = internals.setdefault(node_id, {})
                 entry.setdefault("guard_details", []).append(
@@ -114,23 +113,6 @@ def _fold(events: list[Event]) -> dict[str, dict[str, Any]]:
                 )
 
     return {node_id: _ordered(block) for node_id, block in internals.items()}
-
-
-def _llm_call_owners(events: list[Event]) -> dict[str, str]:
-    """Map each LLM invocation id to the node that made the call.
-
-    Guardrail events identify themselves by LLM invocation, not by node, so this is
-    what lets their traces be attributed to a node.
-    """
-    owners: dict[str, str] = {}
-    for event in events:
-        if event.event_type not in ("llm.invocation", "llm.response", "llm.failure"):
-            continue
-        node_id = event.payload.get("spatial_parent_node_id")
-        invoke_id = event.payload.get("parent_llm_invoke_id")
-        if node_id is not None and invoke_id is not None:
-            owners[invoke_id] = node_id
-    return owners
 
 
 def _model_identities(events: list[Event]) -> dict[str, tuple[str | None, str | None]]:
