@@ -234,7 +234,11 @@ def _middleware_rows_cte() -> str:
              ev.event_type LIKE '%.failure' AS is_failure,
              ev.exception_message,
              ev.exception_name,
-             ev.raised_here IS TRUE         AS raised_here
+             -- a guard's or verifier's own .failure is always its own exception
+             CASE WHEN ev.event_type = 'middleware.failure'
+                  THEN ev.raised_here IS TRUE
+                  ELSE ev.event_type LIKE '%.failure'
+             END                            AS raised_here
       FROM middleware ev
       WHERE ev.parent_middleware_type_id IS NOT NULL
     ),
