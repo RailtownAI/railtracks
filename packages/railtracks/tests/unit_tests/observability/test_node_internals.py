@@ -152,7 +152,6 @@ async def test_llm_failure_becomes_an_entry_with_a_null_output():
 
 
 async def test_guard_traces_attach_to_the_node_that_made_the_call():
-    """Guard events name an LLM invocation, not a node; the join goes through it."""
     collector = _collect(
         _node_creation(AGENT, "My-Agent", "Agent"),
         _event(
@@ -162,6 +161,7 @@ async def test_guard_traces_attach_to_the_node_that_made_the_call():
         ),
         _event(
             "middleware.guard.input.response",
+            spatial_parent_node_id=AGENT,
             spatial_parent_llm_invoke_id=LLM_CALL,
             parent_middleware_type_id=GUARD_MW,
             decision=GuardrailDecision.allow(reason="clean", meta={"hits": 0}),
@@ -192,6 +192,7 @@ async def test_guard_failure_becomes_an_error_trace():
         _llm_response(AGENT),
         _event(
             "middleware.guard.output.failure",
+            spatial_parent_node_id=AGENT,
             spatial_parent_llm_invoke_id=LLM_CALL,
             parent_middleware_type_id=GUARD_MW,
             exception_name="ValueError",
@@ -208,8 +209,8 @@ async def test_guard_failure_becomes_an_error_trace():
     }
 
 
-async def test_guard_event_before_its_llm_event_still_resolves():
-    """Ordering-independence: the input rail runs before the call it guards."""
+async def test_blocked_guard_attaches_to_its_node_without_any_llm_event():
+    """A guard that blocks stops the call before any ``llm.*`` event fires."""
     collector = _collect(
         _node_creation(AGENT, "My-Agent", "Agent"),
         _event(
@@ -217,22 +218,17 @@ async def test_guard_event_before_its_llm_event_still_resolves():
             middleware_type_id=GUARD_MW,
             middleware_name="no_profanity",
         ),
-        # arrives first, and nothing yet says which node owns LLM_CALL
         _event(
             "middleware.guard.input.response",
+            spatial_parent_node_id=AGENT,
             spatial_parent_llm_invoke_id=LLM_CALL,
             parent_middleware_type_id=GUARD_MW,
-            decision=GuardrailDecision.allow(reason="clean"),
-        ),
-        _event(
-            "llm.invocation",
-            spatial_parent_node_id=AGENT,
-            parent_llm_invoke_id=LLM_CALL,
-            message_input=["in"],
+            decision=GuardrailDecision.block(reason="profane"),
         ),
     )
 
-    assert len(collector.internals_for(SESSION)[AGENT]["guard_details"]) == 1
+    traces = collector.internals_for(SESSION)[AGENT]["guard_details"]
+    assert [t["action"] for t in traces] == ["block"]
 
 
 async def test_sessions_are_kept_apart():
@@ -294,6 +290,7 @@ async def test_decision_actions_serialize_to_their_legacy_strings(action, expect
         _llm_response(AGENT),
         _event(
             "middleware.guard.input.response",
+            spatial_parent_node_id=AGENT,
             spatial_parent_llm_invoke_id=LLM_CALL,
             parent_middleware_type_id=GUARD_MW,
             decision=decision,
