@@ -297,52 +297,66 @@ def list_node_attempts(
     """Each run of a node's body, in order, with the outcome that ended it.
 
     An attempt is one ``node.invocation`` plus the ``node.response`` or
-    ``node.failure`` after it and before the next invocation. A body that was
+    ``node.failure`` that carries the same ``invocation_id``. A body that was
     cancelled, as by ``Timeout``, emits no outcome: its attempt is "cancelled"
-    once the next attempt starts or the node ends, and "running" until then.
+    once a later attempt starts or the node ends, and "running" until then.
     Either way ``ended_at`` is None, since no event says when the body stopped.
+
+    Attempts are ordered by start time. Attempts that start in the same clock
+    tick put failures first and a success last, since a retry stops at its
+    first success; failures in the same tick keep no particular order.
     """
     sql = """
     WITH ev AS (
       SELECT event_type,
              timestamp,
+             event_id,
+             invocation_id,
              exception_name,
-             exception_message,
-             SUM(CASE WHEN event_type = 'node.invocation' THEN 1 ELSE 0 END)
-               OVER (ORDER BY timestamp, event_id)                 AS attempt
+             exception_message
       FROM node
       WHERE event_type IN ('node.invocation', 'node.response',
                            'node.failure', 'node.destruction')
         AND scope_id = ?
         AND parent_node_id = ?
     ),
-    attempt AS (
-      SELECT attempt,
-             MIN(timestamp)
-               FILTER (event_type = 'node.invocation')             AS started_at,
-             MAX(timestamp)
-               FILTER (event_type IN ('node.response', 'node.failure'))
-                                                                   AS ended_at,
-             ANY_VALUE(event_type)
-               FILTER (event_type IN ('node.response', 'node.failure'))
-                                                                   AS outcome,
-             ANY_VALUE(exception_name)
-               FILTER (event_type = 'node.failure')                AS name,
-             ANY_VALUE(exception_message)
-               FILTER (event_type = 'node.failure')                AS message,
-             MAX(timestamp)
-               FILTER (event_type = 'node.destruction')            AS destroyed_at
+    outcome AS (
+      SELECT invocation_id,
+             ANY_VALUE(event_type)                                 AS outcome,
+             MAX(timestamp)                                        AS ended_at,
+             ANY_VALUE(exception_name)                             AS name,
+             ANY_VALUE(exception_message)                          AS message
       FROM ev
-      WHERE attempt > 0
-      GROUP BY attempt
+      WHERE event_type IN ('node.response', 'node.failure')
+      GROUP BY invocation_id
+    ),
+    attempt AS (
+      SELECT i.timestamp                                           AS started_at,
+             o.ended_at,
+             o.outcome,
+             o.name,
+             o.message,
+             ROW_NUMBER() OVER (
+               ORDER BY i.timestamp,
+                        CASE o.outcome WHEN 'node.failure'  THEN 0
+                                       WHEN 'node.response' THEN 2
+                                       ELSE 1
+                        END,
+                        i.event_id
+             )                                                     AS attempt,
+             COUNT(*) OVER ()                                      AS attempts
+      FROM ev i
+      LEFT JOIN outcome o USING (invocation_id)
+      WHERE i.event_type = 'node.invocation'
     )
     SELECT EPOCH(started_at)                                       AS started_at,
            EPOCH(ended_at)                                         AS ended_at,
            CASE
              WHEN outcome = 'node.response' THEN 'success'
              WHEN outcome = 'node.failure'  THEN 'failure'
-             WHEN LEAD(started_at) OVER (ORDER BY attempt) IS NOT NULL
-               OR destroyed_at IS NOT NULL  THEN 'cancelled'
+             WHEN attempt < attempts
+               OR EXISTS (SELECT 1 FROM ev
+                          WHERE event_type = 'node.destruction')   THEN 'cancelled'
              ELSE 'running'
            END                                                     AS status,
            name,

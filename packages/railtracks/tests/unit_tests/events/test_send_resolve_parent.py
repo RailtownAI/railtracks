@@ -207,7 +207,9 @@ async def test_concurrent_guards_each_record_the_agent_they_ran_for():
             ):
                 await asyncio.sleep(0)
                 with mgr.enter_node(judge_id):
-                    event = await _pipe(NodeInvocation(args=(), kwargs={}))
+                    event = await _pipe(
+                        NodeInvocation(invocation_id="i", args=(), kwargs={})
+                    )
         return event, call_id
 
     (judge_a, guard_a), (judge_b, guard_b) = await asyncio.gather(

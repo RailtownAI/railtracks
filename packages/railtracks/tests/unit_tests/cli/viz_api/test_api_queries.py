@@ -1717,6 +1717,12 @@ def _node_outcome(
         "spatial_parent_type": "node",
         "spatial_parent_node_id": None,
     }
+    attempt = 1
+    seeded = []
+    for event in outcome:
+        if event["event_type"] == "node.invocation":
+            attempt += 1
+        seeded.append({**event, "invocation_id": f"attempt-{attempt}"})
     _write_events(
         tmp_path,
         _ERROR_SESSION,
@@ -1736,7 +1742,7 @@ def _node_outcome(
             "node.invocation",
             "node.invocation",
             _ERROR_SESSION,
-            {**root, "args": [], "kwargs": {}},
+            {**root, "args": [], "kwargs": {}, "invocation_id": "attempt-1"},
         ),
         *(
             _event(
@@ -1746,7 +1752,7 @@ def _node_outcome(
                 {**root, **{k: v for k, v in event.items() if k != "event_type"}},
                 stamp=f"2026-01-01T00:00:0{second}+00:00",
             )
-            for second, event in enumerate(outcome, start=1)
+            for second, event in enumerate(seeded, start=1)
         ),
     )
     session_url = f"/api/v2/sessions/{_ERROR_SESSION}"
@@ -2009,6 +2015,59 @@ def test_attempt_with_no_outcome_yet_is_running(
     [first, second] = detail["attempts"]
     assert (first["status"], second["status"]) == ("failure", "running")
     assert (second["ended_at"], second["error"]) == (None, None)
+
+
+def test_attempts_in_one_clock_tick_pair_by_invocation_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A coarse clock gives every event one timestamp, and the random event IDs
+    then say nothing about order: these sort in reverse."""
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    root = {
+        "parent_type": "node",
+        "parent_node_id": "node",
+        "spatial_parent_type": "node",
+        "spatial_parent_node_id": None,
+    }
+    emitted = [
+        ("node.invocation", {"invocation_id": "a", "args": [], "kwargs": {}}),
+        ("node.failure", {"invocation_id": "a", **_raised("SiteDown")}),
+        ("node.invocation", {"invocation_id": "b", "args": [], "kwargs": {}}),
+        ("node.failure", {"invocation_id": "b", **_raised("SiteDown")}),
+        ("node.invocation", {"invocation_id": "c", "args": [], "kwargs": {}}),
+        ("node.response", {"invocation_id": "c", "response": "In transit"}),
+        ("node.destruction", {"status": "success", "response": "In transit"}),
+    ]
+    _write_events(
+        tmp_path,
+        _ERROR_SESSION,
+        _event(
+            "session.started",
+            "session.started",
+            _ERROR_SESSION,
+            {"session_id": _ERROR_SESSION},
+        ),
+        _event(
+            "node.creation",
+            "node.creation",
+            _ERROR_SESSION,
+            {"node_id": "node", "name": "node", "node_type": "Tool"},
+        ),
+        *(
+            _event(
+                f"e{len(emitted) - i}", event_type, _ERROR_SESSION, {**root, **payload}
+            )
+            for i, (event_type, payload) in enumerate(emitted)
+        ),
+    )
+
+    detail = TestClient(app).get(f"/api/v2/sessions/{_ERROR_SESSION}/nodes/node").json()
+
+    assert _attempts(detail) == [
+        ("failure", "SiteDown", 0.0),
+        ("failure", "SiteDown", 0.0),
+        ("success", None, 0.0),
+    ]
 
 
 _COST_SESSION = "33333333-3333-4333-8333-333333333333"
