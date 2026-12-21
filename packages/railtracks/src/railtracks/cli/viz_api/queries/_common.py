@@ -8,9 +8,8 @@ each rule has one implementation. A second copy of any of them would
 eventually disagree with the first, which is the failure the shared ``WHERE``
 clause discipline elsewhere in this package exists to prevent.
 
-The CTE constants below are the four denormalizing joins reused by multiple
-modules — session flow, node name, node-invocation span, middleware name, and
-LLM creation. Each is a self-contained CTE without punctuation; callers add
+The CTE constants below are the denormalizing joins reused by multiple
+modules — session flow, node name, middleware name, and LLM creation. Each is a self-contained CTE without punctuation; callers add
 commas where they chain fragments.
 """
 

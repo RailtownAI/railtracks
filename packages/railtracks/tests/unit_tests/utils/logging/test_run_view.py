@@ -76,6 +76,12 @@ def _node_started(node_id: str, name: str, caller: str | None) -> list[Event]:
     return [
         _event("node.creation", node_id=node_id, name=name, node_type="Tool"),
         _event(
+            "node.started",
+            parent_node_id=node_id,
+            spatial_parent_type="node",
+            spatial_parent_node_id=caller,
+        ),
+        _event(
             "node.invocation",
             parent_node_id=node_id,
             spatial_parent_type="node",

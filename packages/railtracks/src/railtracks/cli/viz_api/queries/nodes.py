@@ -20,16 +20,15 @@ def list_session_node_rows(
 ) -> list[dict[str, Any]]:
     """One row per node in a session: identity, parent, timing, and status.
 
-    NB: on the ``node.invocation`` / ``.response`` / ``.destruction`` / ``.failure``
-    events, ``node_id`` is null. Those events resolve their ``parent`` via
+    NB: on the ``node.started`` / ``.invocation`` / ``.response`` / ``.destruction`` /
+    ``.failure`` events, ``node_id`` is null. Those events resolve their ``parent`` via
     ``node_parent(scope)``, which returns the *current* node's id — so the
     node's own id sits under ``parent_node_id``, not ``node_id``.
 
-    Tree parent is ``node.invocation.spatial_parent_node_id`` — a null value
-    marks a root. A node whose own middleware raised before it ran (a blocking
-    ``@wrap_node`` guard, a declined ``pre_verifier``) emits no ``node.invocation``,
-    so its parent comes from ``node.destruction``, which fires outside the
-    middleware. ``failed`` is true when any ``node.failure`` was seen or
+    Tree parent and start time come from ``node.started``, which fires outside the
+    node's middleware, so a node its own middleware stopped (a blocking
+    ``@wrap_node`` guard, a declined ``pre_verifier``) has them too. A null parent
+    marks a root. ``failed`` is true when any ``node.failure`` was seen or
     ``node.destruction`` reports a failure, the only failure such a node records.
     """
     sql = """
@@ -38,17 +37,16 @@ def list_session_node_rows(
       FROM node
       WHERE event_type = 'node.creation' AND scope_id = ?
     ),
-    invocation AS (
+    started AS (
       SELECT parent_node_id                     AS node_id,
              MAX(spatial_parent_node_id)        AS parent_node_id,
              MIN(timestamp)                     AS started_at
       FROM node
-      WHERE event_type = 'node.invocation' AND scope_id = ?
+      WHERE event_type = 'node.started' AND scope_id = ?
       GROUP BY parent_node_id
     ),
     destruction AS (
       SELECT parent_node_id                     AS node_id,
-             MAX(spatial_parent_node_id)        AS parent_node_id,
              MAX(duration_seconds)              AS duration_seconds,
              MAX(timestamp)                     AS ended_at
       FROM node
@@ -65,14 +63,14 @@ def list_session_node_rows(
     SELECT c.node_id,
            c.name,
            c.node_type,
-           COALESCE(i.parent_node_id, d.parent_node_id) AS parent_node_id,
+           st.parent_node_id,
            d.duration_seconds,
            EPOCH(c.created_at)              AS created_at,
-           EPOCH(i.started_at)              AS started_at,
+           EPOCH(st.started_at)             AS started_at,
            EPOCH(d.ended_at)                AS ended_at,
            (f.node_id IS NOT NULL)          AS failed
     FROM creation c
-    LEFT JOIN invocation  i USING (node_id)
+    LEFT JOIN started    st USING (node_id)
     LEFT JOIN destruction d USING (node_id)
     LEFT JOIN failure     f USING (node_id)
     ORDER BY created_at ASC

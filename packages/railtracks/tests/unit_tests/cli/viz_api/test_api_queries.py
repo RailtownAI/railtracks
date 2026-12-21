@@ -1540,16 +1540,19 @@ def _agent_calling_a_decision_node_events(session_id: str) -> list[dict[str, obj
                 (_PLAIN_TOOL_NODE, "Lookup", "Tool"),
             )
         ),
-        _event(
-            "invocation-decision",
-            "node.invocation",
-            session_id,
-            {
-                "parent_type": "node",
-                "parent_node_id": _DECISION_NODE,
-                "spatial_parent_type": "node",
-                "spatial_parent_node_id": _AGENT_NODE,
-            },
+        *(
+            _event(
+                f"{event_type}-decision",
+                event_type,
+                session_id,
+                {
+                    "parent_type": "node",
+                    "parent_node_id": _DECISION_NODE,
+                    "spatial_parent_type": "node",
+                    "spatial_parent_node_id": _AGENT_NODE,
+                },
+            )
+            for event_type in ("node.started", "node.invocation")
         ),
     ]
     events += _decision_call_events(
@@ -1624,8 +1627,8 @@ def test_node_blocked_by_its_own_middleware_nests_under_its_caller_as_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A ``@wrap_node`` guard on ``worker`` asks ``judge``, then raises before
-    ``worker`` runs, so only ``worker``'s ``node.destruction`` names its caller
-    and its failure."""
+    ``worker`` runs, so ``worker`` records only that it started and its failed
+    destruction."""
 
     def node_event(
         event_type: str, node_id: str, spatial: dict[str, object], **payload: object
@@ -1665,8 +1668,9 @@ def test_node_blocked_by_its_own_middleware_nests_under_its_caller_as_failed(
             )
             for node_id in ("orchestrator", "worker", "judge")
         ),
-        node_event("node.invocation", "orchestrator", root),
-        node_event("node.invocation", "judge", from_guard),
+        node_event("node.started", "orchestrator", root),
+        node_event("node.started", "worker", from_orchestrator),
+        node_event("node.started", "judge", from_guard),
         node_event("node.destruction", "judge", from_guard, status="success"),
         node_event("node.destruction", "worker", from_orchestrator, status="failure"),
         node_event("node.destruction", "orchestrator", root, status="failure"),
@@ -1696,7 +1700,6 @@ def test_node_blocked_by_its_own_middleware_nests_under_its_caller_as_failed(
         "worker": "orchestrator",
         "judge": "worker",
     }
-    # worker's parent comes from its destruction alone, and still is not null.
     entry_flags = {"orchestrator": True, "worker": False, "judge": False}
     assert {n["node_id"]: n["is_entry_point"] for n in _flatten(tree)} == entry_flags
     assert {n["id"]: n["is_entry_point"] for n in graph["nodes"]} == entry_flags
@@ -1721,10 +1724,10 @@ def test_tree_and_graph_flag_the_same_entry_point(
             {"node_id": node_id, "name": node_id, "node_type": node_type},
         )
 
-    def invocation(node_id: str, parent: str | None) -> dict[str, object]:
+    def started(node_id: str, parent: str | None) -> dict[str, object]:
         return _event(
-            f"node.invocation-{node_id}",
-            "node.invocation",
+            f"node.started-{node_id}",
+            "node.started",
             _ENTRY_SESSION,
             {
                 "parent_type": "node",
@@ -1748,10 +1751,10 @@ def test_tree_and_graph_flag_the_same_entry_point(
         creation("router", "Other"),
         creation("routed", "Tool"),
         creation("not_started", "Tool"),
-        invocation("entry", None),
-        invocation("helper", "entry"),
-        invocation("router", "entry"),
-        invocation("routed", "router"),
+        started("entry", None),
+        started("helper", "entry"),
+        started("router", "entry"),
+        started("routed", "router"),
     )
     monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
     client = TestClient(app)

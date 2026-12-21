@@ -93,6 +93,14 @@ class NodeCreation(CreationEventBase):
 
 
 @dataclass(kw_only=True)
+class NodeStarted(NodeEventBase):
+    """The node starting, outside its middleware, so it fires even when middleware stops it."""
+
+    def event_type(self) -> str:
+        return "node.started"
+
+
+@dataclass(kw_only=True)
 class NodeInvocation(NodeEventBase):
     """Entering the node body."""
 

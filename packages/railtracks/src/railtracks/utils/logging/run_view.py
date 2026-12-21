@@ -159,16 +159,14 @@ def _track_node(run: _Run, event_type: str, payload: dict[str, Any]) -> None:
     node_id = payload["parent_node_id"]
     node = run.nodes.get(node_id)
     if node is None:
-        # first sighting; usually the invocation, but a node whose middleware raises
-        # before running it only shows up in its destruction
         node = run.nodes[node_id] = _place(run, node_id, payload)
 
-    if event_type == "node.invocation":
+    if event_type == "node.started":
+        _mark_concurrent_siblings(run, node)
+        run.running.add(node_id)
+    elif event_type == "node.invocation":
         if node.attempt_failure is not None:
             node.retrying, node.attempt_failure = node.attempt_failure, None
-        elif node_id not in run.running:
-            _mark_concurrent_siblings(run, node)
-        run.running.add(node_id)
     elif event_type == "node.failure":
         node.attempt_failure = payload
     elif event_type == "node.response":
