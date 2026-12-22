@@ -18,6 +18,7 @@ For testing purposes, you can add `alias railtracks="python railtracks.py"` to y
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import os
 import socket
@@ -45,13 +46,13 @@ from ._skillkit import (
     install_skill_directory,
 )
 from .constants import (
-    BETA_PORT,
     BETA_UI_URL_ENV,
     DEFAULT_PORT,
-    beta_ui_url,
+    LEGACY_PORT,
     cli_directory,
     cli_name,
-    latest_ui_url,
+    legacy_ui_url,
+    ui_url,
 )
 from .io import (
     _print_update_available,
@@ -147,13 +148,19 @@ def _warn_if_visual_deps_missing() -> None:
 
 
 def is_port_in_use(port):
-    """Check if a port is already in use"""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+    """Check if a port is already in use on any address `localhost` resolves to"""
+    addresses = socket.getaddrinfo("localhost", None, type=socket.SOCK_STREAM)
+    for family, kind, _, _, (host, _, *scope) in addresses:
         try:
-            sock.bind(("localhost", port))
-            return False  # Port is available
-        except OSError:
-            return True  # Port is in use
+            with socket.socket(family, kind) as sock:
+                # Matches how the server binds, so a port it just released counts as free.
+                if os.name == "posix":
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind((host, port, *scope))
+        except OSError as e:
+            if e.errno == errno.EADDRINUSE:
+                return True
+    return False
 
 
 def create_railtracks_dir():
@@ -170,27 +177,27 @@ def create_railtracks_dir():
         print_success(f"Added a .gitignore inside {cli_directory} so git skips it")
 
 
-def _ui_subdir(beta: bool) -> str:
-    return "beta-ui" if beta else "ui"
+def _ui_subdir(legacy: bool) -> str:
+    return "ui" if legacy else "beta-ui"
 
 
-def _ui_url(beta: bool) -> str:
-    if beta:
-        return os.environ.get(BETA_UI_URL_ENV, beta_ui_url)
-    return latest_ui_url
+def _ui_url(legacy: bool) -> str:
+    if legacy:
+        return legacy_ui_url
+    return os.environ.get(BETA_UI_URL_ENV, ui_url)
 
 
-def _ui_version_filename(beta: bool) -> str:
-    return ".beta_ui_version" if beta else ".ui_version"
+def _ui_version_filename(legacy: bool) -> str:
+    return ".ui_version" if legacy else ".beta_ui_version"
 
 
-def _ui_label(beta: bool) -> str:
-    return "beta UI" if beta else "UI"
+def _ui_label(legacy: bool) -> str:
+    return "legacy UI" if legacy else "UI"
 
 
-def get_stored_ui_version(beta: bool = False):
+def get_stored_ui_version(legacy: bool = False):
     """Get the stored UI version (ETag) from disk"""
-    version_file = resolve_railtracks_home() / _ui_version_filename(beta)
+    version_file = resolve_railtracks_home() / _ui_version_filename(legacy)
     try:
         if version_file.exists():
             return version_file.read_text().strip()
@@ -199,18 +206,18 @@ def get_stored_ui_version(beta: bool = False):
     return None
 
 
-def save_ui_version(version: str, beta: bool = False):
+def save_ui_version(version: str, legacy: bool = False):
     """Save the UI version (ETag) to disk"""
-    version_file = resolve_railtracks_home() / _ui_version_filename(beta)
+    version_file = resolve_railtracks_home() / _ui_version_filename(legacy)
     try:
         version_file.write_text(version)
     except Exception:
         pass
 
 
-def get_remote_ui_version(beta: bool = False):
+def get_remote_ui_version(legacy: bool = False):
     """Get the remote UI version (ETag or Last-Modified) via HEAD request"""
-    url = _ui_url(beta)
+    url = _ui_url(legacy)
     if not url:
         return None
     try:
@@ -221,29 +228,29 @@ def get_remote_ui_version(beta: bool = False):
         return None
 
 
-def check_for_ui_update(beta: bool = False):
+def check_for_ui_update(legacy: bool = False):
     """Check if there's an updated UI available and notify the user"""
-    stored = get_stored_ui_version(beta)
+    stored = get_stored_ui_version(legacy)
     if stored is None:
         return
-    remote = get_remote_ui_version(beta)
+    remote = get_remote_ui_version(legacy)
     if remote is not None and remote != stored:
-        _print_update_available()
+        _print_update_available(legacy)
 
 
-def download_and_extract_ui(beta: bool = False):
-    """Download the latest frontend UI and extract it to .railtracks/ui or beta-ui"""
-    ui_url = _ui_url(beta)
-    label = _ui_label(beta)
-    if not ui_url:
+def download_and_extract_ui(legacy: bool = False):
+    """Download the latest frontend UI and extract it to .railtracks/beta-ui or ui"""
+    url = _ui_url(legacy)
+    label = _ui_label(legacy)
+    if not url:
         print_error(
             f"No download URL configured for the {label}. "
-            f"Set {BETA_UI_URL_ENV} to a beta UI zip URL, or stage a build in "
-            f"{resolve_railtracks_home() / _ui_subdir(beta)}."
+            f"Set {BETA_UI_URL_ENV} to a UI zip URL, or stage a build in "
+            f"{resolve_railtracks_home() / _ui_subdir(legacy)}."
         )
         sys.exit(1)
 
-    ui_dir = resolve_railtracks_home() / _ui_subdir(beta)
+    ui_dir = resolve_railtracks_home() / _ui_subdir(legacy)
 
     print_status(f"Downloading latest {label}...")
 
@@ -252,9 +259,9 @@ def download_and_extract_ui(beta: bool = False):
         with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as temp_file:
             temp_zip_path = temp_file.name
 
-        print_status(f"Downloading from: {ui_url}")
+        print_status(f"Downloading from: {url}")
         ui_version = None
-        with urllib.request.urlopen(ui_url) as response:
+        with urllib.request.urlopen(url) as response:
             ui_version = response.headers.get("ETag") or response.headers.get(
                 "Last-Modified"
             )
@@ -268,7 +275,7 @@ def download_and_extract_ui(beta: bool = False):
             zip_ref.extractall(ui_dir)
 
         if ui_version:
-            save_ui_version(ui_version, beta)
+            save_ui_version(ui_version, legacy)
 
         print_success(f"{label} downloaded and extracted successfully")
         print_status(f"{label} files available in: {ui_dir}")
@@ -302,11 +309,11 @@ def init_railtracks():
     print_status("You can now run 'railtracks viz' to start the server")
 
 
-def update_railtracks(beta: bool = False):
+def update_railtracks(legacy: bool = False):
     """Update the frontend UI to the latest version"""
-    label = _ui_label(beta)
+    label = _ui_label(legacy)
     print_status(f"Updating the {label} to the latest version...")
-    download_and_extract_ui(beta=beta)
+    download_and_extract_ui(legacy=legacy)
     print_success(f"{label} updated successfully!")
 
 
@@ -447,19 +454,19 @@ def _print_help():
     print(
         cmd(
             "init",
-            f"Initialize {cli_name} environment (setup directories, download portable UI)",
+            f"Initialize {cli_name} environment (setup directories, download the visualizer UI)",
         )
     )
     print(
         cmd(
             "update",
-            f"Update the stable UI  {dim}(add --beta to update the beta UI){rst}",
+            f"Update the visualizer UI  {dim}(--legacy updates the legacy UI){rst}",
         )
     )
     print(
         cmd(
             "viz",
-            f"Start the {cli_name} dev server  {dim}(--beta serves beta-ui on {BETA_PORT}, --debug enables per-request query logging){rst}",
+            f"Start the visualizer on port {DEFAULT_PORT}  {dim}(--port N uses another port, --legacy serves the legacy UI on {LEGACY_PORT}, --debug enables per-request query logging){rst}",
         )
     )
     print(
@@ -549,6 +556,37 @@ def _run_add(args: list[str]) -> None:
     add_skill(args[0], force=force)
 
 
+def _parse_legacy(command: str, flags: list[str]) -> bool:
+    """Whether the flags pick the legacy UI. `--beta` is accepted but does nothing."""
+    legacy = "--legacy" in flags
+    if "--beta" in flags:
+        if legacy:
+            print_error("`--beta` and `--legacy` can't be used together.")
+            sys.exit(1)
+        print_status(
+            f"`--beta` is no longer needed: `{cli_name} {command}` does the same."
+        )
+    return legacy
+
+
+def _parse_port(flags: list[str], default: int) -> int:
+    """Read `--port N` or `--port=N` from the flags, exiting on an invalid port."""
+    value = None
+    for i, flag in enumerate(flags):
+        if flag == "--port":
+            value = flags[i + 1] if i + 1 < len(flags) else ""
+        elif flag.startswith("--port="):
+            value = flag.removeprefix("--port=")
+
+    if value is None:
+        return default
+    if not (value.isdecimal() and 1 <= int(value) <= 65535):
+        got = f", got {value!r}" if value else ""
+        print_error(f"`--port` needs an integer from 1 to 65535{got}.")
+        sys.exit(1)
+    return int(value)
+
+
 def main():
     """Main function"""
     if len(sys.argv) < 2:
@@ -562,19 +600,21 @@ def main():
     if command == "init":
         init_railtracks()
     elif command == "update":
-        update_railtracks(beta="--beta" in flags)
+        update_railtracks(legacy=_parse_legacy(command, flags))
     elif command == "viz":
         if not _visual_dependencies_available():
             _exit_visual_deps_missing()
 
-        beta = "--beta" in flags
+        legacy = _parse_legacy(command, flags)
         debug = "--debug" in flags
-        port = BETA_PORT if beta else DEFAULT_PORT
-        ui_subdir = _ui_subdir(beta)
+        port = _parse_port(flags, default=LEGACY_PORT if legacy else DEFAULT_PORT)
+        ui_subdir = _ui_subdir(legacy)
 
         if is_port_in_use(port):
-            print_error(f"Port {port} is already in use!")
-            print_status("Please stop the existing server.")
+            print_error(
+                f"Port {port} is in use. Stop the other server, or pass `--port` "
+                "to use another one."
+            )
             sys.exit(1)
 
         from .viz_api._logging import set_debug
@@ -585,15 +625,15 @@ def main():
 
         ui_index = resolve_railtracks_home() / ui_subdir / "index.html"
         if not ui_index.exists():
-            print_status(f"{_ui_label(beta)} not found — downloading...")
-            download_and_extract_ui(beta=beta)
+            print_status(f"{_ui_label(legacy)} not found — downloading...")
+            download_and_extract_ui(legacy=legacy)
 
         update_thread = threading.Thread(
-            target=check_for_ui_update, args=(beta,), daemon=True
+            target=check_for_ui_update, args=(legacy,), daemon=True
         )
         update_thread.start()
 
-        server = RailtracksServer(port=port, ui_subdir=ui_subdir, beta=beta)
+        server = RailtracksServer(port=port, ui_subdir=ui_subdir, legacy=legacy)
         server.start()
     elif command == "add":
         _run_add(sys.argv[2:])
