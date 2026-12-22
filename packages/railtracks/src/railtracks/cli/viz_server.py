@@ -293,6 +293,9 @@ async def serve_ui_or_404(full_path: str, request: Request):
 
 def _ui_link(ui_port: int, data_port: int) -> str:
     """The address that opens the UI on the data this project serves."""
+    if ui_port == data_port:
+        # A forwarded port changes the page's address, so don't name one here.
+        return f"http://localhost:{ui_port}/?source=self"
     source = {
         "source": f"http://localhost:{data_port}",
         "name": get_railtracks_dir().parent.name,

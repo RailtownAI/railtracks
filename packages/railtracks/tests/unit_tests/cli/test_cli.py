@@ -1344,7 +1344,7 @@ def start_server(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     "legacy, url",
     [
-        (False, "http://localhost:4000/?source=http://localhost:4000&name=my+agent"),
+        (False, "http://localhost:4000/?source=self"),
         (True, "http://localhost:4000"),
     ],
 )
