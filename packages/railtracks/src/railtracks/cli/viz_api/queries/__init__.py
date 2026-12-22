@@ -30,11 +30,12 @@ from .middleware import (
 )
 from .nodes import (
     get_agent_io,
-    get_node_row,
+    get_node_error,
     get_tool_io,
     list_decision_calls,
     list_decision_node_ids,
     list_llm_totals_by_node,
+    list_node_attempts,
     list_session_node_rows,
 )
 from .sessions import (
@@ -55,7 +56,7 @@ __all__ = [
     "get_event_stats",
     "get_llm_trace_stats",
     "get_middleware_stats",
-    "get_node_row",
+    "get_node_error",
     "get_query",
     "get_session_row",
     "get_session_stats",
@@ -71,6 +72,7 @@ __all__ = [
     "list_middleware_by_session",
     "list_middleware_filter_options",
     "list_middleware_rows",
+    "list_node_attempts",
     "list_session_filter_options",
     "list_session_node_rows",
     "list_session_rows",
