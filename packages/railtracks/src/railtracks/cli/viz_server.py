@@ -25,7 +25,7 @@ app = FastAPI(
     description=(
         "HTTP surface behind the railtracks visualizer.\n\n"
         "**v1 (stable)** — file-based JSON endpoints on the bare `/api/…` "
-        "paths. Serves the released visualizer build.\n\n"
+        "paths. Serves the legacy visualizer (`railtracks viz --legacy`).\n\n"
         "**v2 (beta)** — event-stream endpoints backed by DuckDB on "
         "`/api/v2/…`. Under active development; shapes may change."
     ),
@@ -48,7 +48,7 @@ app = FastAPI(
         },
         {
             "name": "v1 (stable)",
-            "description": "Frozen file-based endpoints the released UI depends on.",
+            "description": "Frozen file-based endpoints the legacy UI depends on.",
         },
     ],
 )
@@ -101,9 +101,9 @@ async def log_v2_request(request: Request, call_next):
 app.include_router(viz_api_router)
 
 #: Which UI subdir under the railtracks home the catch-all serves from. The
-#: default is the stable ``ui/``; ``RailtracksServer(ui_subdir="beta-ui")``
-#: swaps it before ``server.run()`` fires.
-_UI_SUBDIR: str = "ui"
+#: default is the v2 UI in ``beta-ui/``; ``RailtracksServer(ui_subdir="ui")``
+#: swaps in the legacy one before ``server.run()`` fires.
+_UI_SUBDIR: str = "beta-ui"
 
 # v1 session files are keyed by UUID-like identifiers. Keep legacy alphanumeric
 # ids working, but reject path separators and glob metacharacters before the
@@ -150,11 +150,10 @@ async def get_evaluations():
 # The v1 API, file-based and frozen.
 #
 # These stay exactly where they are, on the bare `/api/...` paths, because the
-# released visualizer build is what calls them and it cannot be changed — if
-# `.railtracks/ui/index.html` is missing at boot, `viz` downloads that build, so
-# this is the UI an ordinary `railtracks viz` serves. v2 is in beta and lives
-# under `/api/v2` instead, which keeps the stable client working untouched and
-# makes "which API am I talking to" answerable from the URL alone.
+# legacy visualizer build (`railtracks viz --legacy`) is what calls them and it
+# cannot be changed. The UI an ordinary `railtracks viz` serves calls v2, which
+# lives under `/api/v2` instead. That keeps the legacy client working untouched
+# and makes "which API am I talking to" answerable from the URL alone.
 #
 # The two shapes are genuinely different, not versions of one thing: v1 returns a
 # `runs` array per session with no rolled-up `status`, and feeding it to the v2
@@ -283,12 +282,12 @@ class RailtracksServer:
     def __init__(
         self,
         port: int = DEFAULT_PORT,
-        ui_subdir: str = "ui",
-        beta: bool = False,
+        ui_subdir: str = "beta-ui",
+        legacy: bool = False,
     ):
         self.port = port
         self.ui_subdir = ui_subdir
-        self.beta = beta
+        self.legacy = legacy
         self.running = False
         self.config = None
 
@@ -318,12 +317,12 @@ class RailtracksServer:
 
         print_status("Press Ctrl+C to stop the server")
 
-        if self.beta:
+        if not self.legacy:
             print_warning(
                 "⚠️  Beta mode — this UI and the /api/v2 endpoints are under active "
                 "development. Shapes, filter params and response fields may change "
-                "between releases without warning. Use `railtracks viz` (no --beta) "
-                "for a stable client."
+                "between releases without warning. Use `railtracks viz --legacy` "
+                "for a version that doesn't change."
             )
 
         def open_browser():

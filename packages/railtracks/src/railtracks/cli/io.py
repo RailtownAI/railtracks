@@ -31,10 +31,11 @@ def print_error(message: str) -> None:
     print(_colorize(f"[{cli_name}] {message}", Fore.RED))
 
 
-def _print_update_available() -> None:
+def _print_update_available(legacy: bool = False) -> None:
+    command = f"{cli_name} update{' --legacy' if legacy else ''}"
     print(
         f"{Fore.YELLOW}[{cli_name}] A newer UI is available! "
-        f"Run 'railtracks update' to upgrade.{Style.RESET_ALL}"
+        f"Run '{command}' to upgrade.{Style.RESET_ALL}"
     )
 
 

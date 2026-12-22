@@ -10,10 +10,10 @@ project.
 ![The Agent Traces page of the current visualizer](https://railtracksstorage.blob.core.windows.net/railtrackswebsite/images/v2-visualizer/agent-traces-dark.png#only-dark)
 
 !!! warning "Still in beta"
-    The current visualizer is still in beta, which is why it's started with
-    `--beta`. Its UI and `/api/v2` contract are under active development. Response
-    fields, filters, and other behavior can change between releases without
-    notice.
+    The current visualizer is still in beta. Its UI and `/api/v2` contract are
+    under active development. Response fields, filters, and other behavior can
+    change between releases without notice. For a version that doesn't change,
+    use the [legacy visualizer](local.md) (`railtracks viz --legacy`).
 
 ## Install and start
 
@@ -23,25 +23,28 @@ Install the optional visualization dependencies:
 pip install 'railtracks[visual]'
 ```
 
-Initialize Railtracks from your project root, install the beta UI, and start
-the server:
+Initialize Railtracks from your project root and start the server:
 
 ```bash title="Initialize and start the current visualizer"
 railtracks init
-railtracks update --beta
-railtracks viz --beta
+railtracks viz
 ```
 
-- `railtracks init` creates the `.railtracks` directory and installs the legacy
-UI. 
-- `railtracks update --beta` installs the beta build alongside it in
-`.railtracks/beta-ui`. 
-- If the beta UI is missing, `railtracks viz --beta`
-downloads it automatically before starting the server.
+- `railtracks init` creates the `.railtracks` directory and installs the UI in
+`.railtracks/beta-ui`.
+- If the UI is missing, `railtracks viz` downloads it automatically before
+starting the server.
 
 The server opens at `http://localhost:3031`. Its API uses `/api/v2/...`
 routes, and interactive API documentation is available at
 `http://localhost:3031/docs`.
+
+If port 3031 is taken, or you want to compare runs from two projects side by
+side, pick another port with `--port`:
+
+```bash title="Use another port"
+railtracks viz --port 4000
+```
 
 The page doesn't update on its own. After a new run, press **Refresh** at the
 top right of any page to load it.
@@ -207,7 +210,7 @@ directory. This redirects the auto-injected writer without any code change.
 ```bash title="Record and view another event store"
 export RAILTRACKS_EVENTS_DIR=./saved-events
 python my_agent.py
-railtracks viz --beta
+railtracks viz
 ```
 
 ### Choose what context events record
@@ -270,7 +273,7 @@ For hosted observability in these environments, use Conductr.
 Add `--debug` to emit structured diagnostics:
 
 ```bash title="Start with API diagnostics"
-railtracks viz --beta --debug
+railtracks viz --debug
 ```
 
 Debug mode writes newline-delimited JSON records to stderr for v2 requests,
@@ -287,5 +290,5 @@ The legacy and current builds are updated independently. Refresh only the
 current build, in `.railtracks/beta-ui`, with:
 
 ```bash title="Update the current visualizer"
-railtracks update --beta
+railtracks update
 ```

@@ -4,7 +4,7 @@
     This page covers the legacy (v1) visualizer, which reads the session files
     written by `save_state`. Those files are being replaced by the event
     stream, and so is this UI. For new projects, use the
-    [current visualizer](local_v2.md) (`railtracks viz --beta`). The legacy
+    [current visualizer](local_v2.md) (`railtracks viz`). The legacy
     visualizer is still the place to browse [evaluation results](../../evaluations/visualization.md)
     until the current visualizer supports them.
 
@@ -31,10 +31,10 @@ The legacy visualizer runs locally with **no sign up required**.
 
     ```bash title="Initialize UI and Start"
     railtracks init
-    railtracks viz
+    railtracks viz --legacy
     ```
 
-This will create a `.railtracks` directory at your project root and open the web app in your browser. Once initialised, railtracks will find that directory automatically, even if you run your agents from a subdirectory, by walking up the folder tree until it locates `.railtracks`. The folder holds your run data, so railtracks puts a `.gitignore` inside it to keep it out of git; you don't need to add it to your own `.gitignore`.
+This will create a `.railtracks` directory at your project root, download the legacy UI the first time, and open the web app at `http://localhost:3030`. To use another port, add `--port`, for example `railtracks viz --legacy --port 4001`. Once initialised, railtracks will find that directory automatically, even if you run your agents from a subdirectory, by walking up the folder tree until it locates `.railtracks`. The folder holds your run data, so railtracks puts a `.gitignore` inside it to keep it out of git; you don't need to add it to your own `.gitignore`.
 
 !!! tip "Running from multiple directories?"
     Run `railtracks init` once from your project root (the same level as your `.git` folder). All subsequent agent runs across the project will resolve to that single `.railtracks` directory regardless of which subdirectory they are launched from.
@@ -64,7 +64,7 @@ This will create a `.railtracks` directory at your project root and open the web
 ## Updating the UI
 To install the latest build of the legacy UI, run:
 ```bash title="Update UI elements"
-railtracks update
+railtracks update --legacy
 ```
 
 This updates the legacy build in `.railtracks/ui`. The current visualizer's UI is installed and
