@@ -10,7 +10,12 @@ from pathlib import Path
 import pytest
 import railtracks as rt
 from railtracks.cli.viz_api import queries
-from railtracks.cli.viz_api.models import MiddlewareSortField, SortOrder
+from railtracks.cli.viz_api.models import (
+    MiddlewareSortField,
+    MiddlewareSummary,
+    SessionMiddleware,
+    SortOrder,
+)
 from railtracks.observability import configure_writers
 from railtracks.observability.writers.jsonl.jsonl import JsonlWriter
 from railtracks.prebuilt.guardrails import BlockTextInputGuard
@@ -150,3 +155,35 @@ def test_session_names_do_not_depend_on_other_sessions_in_the_store(
     _write(together, "one", _guard_session("one", "type-shared", name="audit"))
 
     assert _names(together, "two") == _names(alone, "two")
+
+
+def test_unnamed_middleware_still_counts_its_block(tmp_path: Path):
+    _write(tmp_path, "two", _guard_session("two", "type-shared", name=None))
+    query = queries.get_query(tmp_path)
+    assert query is not None
+    con = query.con
+
+    for include_internal in (False, True):
+        rows = queries.list_middleware_rows(
+            con,
+            limit=100,
+            offset=0,
+            session_id="two",
+            include_internal=include_internal,
+            sort_by=MiddlewareSortField.INVOCATIONS,
+            order=SortOrder.DESC,
+        )
+        assert [(row["middleware_name"], row["blocks"]) for row in rows] == [(None, 1)]
+        MiddlewareSummary.model_validate(rows[0])
+        stats = queries.get_middleware_stats(
+            con, session_id="two", include_internal=include_internal
+        )
+        assert stats["blocks"] == 1
+        options = queries.list_middleware_filter_options(
+            con, include_internal=include_internal
+        )
+        assert options["middleware_names"] == []
+
+    by_session = queries.list_middleware_by_session(con, ["two"])["two"]
+    assert [entry["middleware_name"] for entry in by_session] == [None]
+    SessionMiddleware.model_validate(by_session[0])
