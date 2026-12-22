@@ -1,17 +1,21 @@
 """FastAPI + uvicorn visualizer server (requires railtracks[visual])."""
 
+import errno
 import json
 import os
+import socket
+import sys
 import threading
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import urlencode
 
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from railtracks.paths import resolve_railtracks_home
 
@@ -104,6 +108,10 @@ app.include_router(viz_api_router)
 #: default is the v2 UI in ``beta-ui/``; ``RailtracksServer(ui_subdir="ui")``
 #: swaps in the legacy one before ``server.run()`` fires.
 _UI_SUBDIR: str = "beta-ui"
+
+#: The port the UI is on. When the data has its own port, that one redirects here
+#: instead of serving a second UI. ``None`` serves the UI on every port.
+_UI_PORT: int | None = None
 
 # v1 session files are keyed by UUID-like identifiers. Keep legacy alphanumeric
 # ids working, but reject path separators and glob metacharacters before the
@@ -245,10 +253,17 @@ async def get_session(
 
 
 @app.get("/{full_path:path}", include_in_schema=False)
-async def serve_ui_or_404(full_path: str):
+async def serve_ui_or_404(full_path: str, request: Request):
     """Serve UI files with SPA routing fallback (catch-all route)"""
     if full_path.startswith("api/"):
         return JSONResponse(content={"error": "Not Found"}, status_code=404)
+
+    # The port the request arrived on, not the one its `Host` header claims.
+    port = request.scope["server"][1]
+    if _UI_PORT is not None and port != _UI_PORT:
+        if full_path:
+            return JSONResponse(content={"error": "Not Found"}, status_code=404)
+        return RedirectResponse(_ui_link(_UI_PORT, port))
 
     ui_dir = (get_railtracks_dir() / _UI_SUBDIR).resolve()
 
@@ -276,29 +291,90 @@ async def serve_ui_or_404(full_path: str):
     return JSONResponse(content={"error": "File not found"}, status_code=404)
 
 
+def _ui_link(ui_port: int, data_port: int) -> str:
+    """The address that opens the UI on the data this project serves."""
+    if ui_port == data_port:
+        # A forwarded port changes the page's address, so don't name one here.
+        return f"http://localhost:{ui_port}/?source=self"
+    source = {
+        "source": f"http://localhost:{data_port}",
+        "name": get_railtracks_dir().parent.name,
+    }
+    return f"http://localhost:{ui_port}/?{urlencode(source, safe=':/')}"
+
+
+def _listen(port: int) -> list[socket.socket]:
+    """Listen on the port at every address `localhost` resolves to."""
+    sockets = []
+    # Two `localhost` lines in /etc/hosts can return the same address twice.
+    for family, _, _, _, address in dict.fromkeys(
+        socket.getaddrinfo("localhost", port, type=socket.SOCK_STREAM)
+    ):
+        try:
+            sockets.append(socket.create_server(address, family=family))
+        except OSError as e:
+            # `localhost` can resolve to ::1 on a machine that has IPv6 turned off.
+            if e.errno not in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                raise
+    return sockets
+
+
 class RailtracksServer:
-    """Main server class"""
+    """Serves a project's data, and the UI unless another process already does.
+
+    Args:
+        port: The port of the project's data.
+        ui_subdir: The folder under the railtracks home that holds the UI.
+        legacy: Whether that UI is the legacy one.
+        ui_port: The port of the UI. Defaults to `port`.
+        ui_running: Whether another process already serves the UI on `ui_port`.
+    """
 
     def __init__(
         self,
         port: int = DEFAULT_PORT,
         ui_subdir: str = "beta-ui",
         legacy: bool = False,
+        ui_port: int | None = None,
+        ui_running: bool = False,
     ):
         self.port = port
         self.ui_subdir = ui_subdir
         self.legacy = legacy
+        self.ui_port = port if ui_port is None else ui_port
+        self.ui_running = ui_running
         self.running = False
         self.config = None
 
+    def _open_sockets(self) -> list[socket.socket] | None:
+        """Listen on both ports, or return `None` when uvicorn can open the only one."""
+        if self.ui_running or self.ui_port == self.port:
+            return None
+        try:
+            return _listen(self.port) + _listen(self.ui_port)
+        except OSError as e:
+            print_error(
+                f"Could not listen on ports {self.port} and {self.ui_port}: {e!r}"
+            )
+            sys.exit(1)
+
     def start(self):
         """Start the FastAPI server"""
-        global _UI_SUBDIR
+        global _UI_SUBDIR, _UI_PORT
         _UI_SUBDIR = self.ui_subdir
+        _UI_PORT = self.ui_port
         self.running = True
 
+        sockets = self._open_sockets()
+
         print_success(f"🚀 railtracks server running at http://localhost:{self.port}")
-        print_status(f"📁 Serving files from: {get_railtracks_dir() / self.ui_subdir}")
+        if self.ui_port != self.port:
+            already = " (already running)" if self.ui_running else ""
+            print_status(f"🖥️  UI: http://localhost:{self.ui_port}{already}")
+        if not self.ui_running:
+            print_status(
+                f"📁 Serving files from: {get_railtracks_dir() / self.ui_subdir}"
+            )
         print_status(f"📖 Interactive API docs: http://localhost:{self.port}/docs")
 
         if is_debug():
@@ -327,7 +403,11 @@ class RailtracksServer:
 
         def open_browser():
             time.sleep(1)
-            url = f"http://localhost:{self.port}"
+            url = (
+                f"http://localhost:{self.port}"
+                if self.legacy
+                else _ui_link(self.ui_port, self.port)
+            )
             print_status(f"Opening browser to {url}")
             try:
                 webbrowser.open(url)
@@ -349,7 +429,7 @@ class RailtracksServer:
             )
             server = uvicorn.Server(config)
             self.config = config
-            server.run()
+            server.run(sockets=sockets)
         except KeyboardInterrupt:
             self.stop()
 

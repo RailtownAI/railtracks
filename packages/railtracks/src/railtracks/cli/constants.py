@@ -4,6 +4,8 @@ cli_name = "railtracks"
 cli_directory = ".railtracks"
 DEFAULT_PORT = 3031
 LEGACY_PORT = 3030
+# In the index.html of every UI build that can open the server in a `?source=` link.
+UI_LINK_TAG = '<meta name="railtracks-ui" content="source-link"'
 BETA_UI_URL_ENV = "RAILTRACKS_BETA_UI_URL"
 
 # TODO: Once we are releasing to PyPi change this to the release asset instead
