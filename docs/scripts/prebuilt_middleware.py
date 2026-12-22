@@ -77,6 +77,32 @@ TimedAgent = rt.agent_node(
 )
 # --8<-- [end: timeout]
 
+# --8<-- [start: tool_progress]
+import railtracks as rt
+from railtracks.prebuilt.middleware import ToolProgress
+
+
+def send_email_impl(to: str, body: str) -> str:
+    return f"sent to {to}"
+
+
+SendEmail = rt.function_node(
+    send_email_impl,
+    middleware=[ToolProgress("Sending email")],
+)
+
+
+def show_progress(message: str) -> None:
+    print(message)
+
+
+rt.Flow(
+    "tool-progress-demo", SendEmail, broadcast_callback=show_progress
+).invoke("a@example.com", "hi")
+# Sending email...
+# Sending email done
+# --8<-- [end: tool_progress]
+
 # --8<-- [start: max_calls]
 import railtracks as rt
 from railtracks.prebuilt.middleware import MaxCalls, MaxCallsExceededError
