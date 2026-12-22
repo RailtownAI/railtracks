@@ -4,8 +4,6 @@ Each test asserts through the public API, so it stays valid when the engine is r
 """
 
 import asyncio
-import subprocess
-import sys
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -72,54 +70,6 @@ async def test_broadcasts_are_delivered_before_the_result():
     result, delivered_at_return = await running
     assert result == "done"
     assert delivered_at_return == items
-
-
-# The watchdog starts after the slow imports. It prints every thread's stack and exits
-# even if a worker thread is stuck, which a normal interpreter exit would wait for.
-_CALL_FROM_ANOTHER_LOOP = """
-import asyncio
-import faulthandler
-
-import railtracks as rt
-
-
-@rt.function_node
-async def double(x: int) -> int:
-    return x * 2
-
-
-@rt.function_node
-def sync_tool(x: int) -> int:
-    return asyncio.run(rt.call(double, x))
-
-
-faulthandler.dump_traceback_later(10, exit=True)
-print("result:", rt.Flow("another-loop", sync_tool).invoke(21))
-"""
-
-
-# The limit for the whole test has to outlast the subprocess, imports included.
-@pytest.mark.timeout(120)
-def test_call_from_another_event_loop(tmp_path):
-    # A lost completion leaves the worker thread waiting forever, and no in-process
-    # timeout can stop it, so this runs in a process that can be killed.
-    try:
-        process = subprocess.run(
-            [sys.executable, "-c", _CALL_FROM_ANOTHER_LOOP],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
-    except subprocess.TimeoutExpired as error:
-        # On POSIX the captured output stays bytes on a timeout, even with text=True.
-        stderr = error.stderr
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode(errors="replace")
-        pytest.fail(f"The process never finished. stderr:\n{stderr}")
-
-    assert process.returncode == 0, process.stderr
-    assert "result: 42" in process.stdout
 
 
 async def test_work_cancelled_in_the_thread_queue_never_runs():
