@@ -303,8 +303,9 @@ def _ui_link(ui_port: int, data_port: int) -> str:
 def _listen(port: int) -> list[socket.socket]:
     """Listen on the port at every address `localhost` resolves to."""
     sockets = []
-    for family, _, _, _, address in socket.getaddrinfo(
-        "localhost", port, type=socket.SOCK_STREAM
+    # Two `localhost` lines in /etc/hosts can return the same address twice.
+    for family, _, _, _, address in dict.fromkeys(
+        socket.getaddrinfo("localhost", port, type=socket.SOCK_STREAM)
     ):
         try:
             sockets.append(socket.create_server(address, family=family))

@@ -1394,6 +1394,25 @@ def test_server_listens_on_both_ports_when_no_ui_is_running(start_server, free_p
             sock.close()
 
 
+def test_server_listens_once_on_a_repeated_address(monkeypatch, free_ports):
+    """`localhost` on two lines of /etc/hosts resolves to the same address twice"""
+    resolve = socket.getaddrinfo
+    monkeypatch.setattr(
+        "railtracks.cli.viz_server.socket.getaddrinfo",
+        lambda *args, **kwargs: resolve(*args, **kwargs) * 2,
+    )
+    port, ui_port = free_ports
+
+    sockets = RailtracksServer(port=port, ui_port=ui_port)._open_sockets()
+    try:
+        addresses = [sock.getsockname() for sock in sockets]
+        assert {address[1] for address in addresses} == {port, ui_port}
+        assert len(addresses) == len(set(addresses))
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
 def test_server_exits_when_a_port_is_taken_before_it_listens(free_ports, capsys):
     port, ui_port = free_ports
     with socket.create_server(("localhost", port)):
