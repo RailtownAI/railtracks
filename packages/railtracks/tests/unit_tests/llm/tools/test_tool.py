@@ -569,3 +569,30 @@ class TestNestedModelReferences:
 
         (param,) = Tool.from_mcp(mcp_tool).parameters
         self._assert_order_schema(param.to_json_schema())
+
+    def test_dict_parameters(self):
+        args = create_model("place_orderArguments", order=(_Order, ...))
+        tool = Tool(
+            name="place_order",
+            detail="Place an order.",
+            parameters=args.model_json_schema(),
+        )
+
+        (param,) = tool.parameters
+        self._assert_order_schema(param.to_json_schema())
+
+    @pytest.mark.parametrize("defs", [None, [], "Item"])
+    def test_mcp_input_schema_with_malformed_defs(self, defs):
+        mcp_tool = SimpleNamespace(
+            name="lookup",
+            description="Look up an item.",
+            inputSchema={
+                "type": "object",
+                "properties": {"item": {"$ref": "#/$defs/Item"}},
+                "required": ["item"],
+                "$defs": defs,
+            },
+        )
+
+        (param,) = Tool.from_mcp(mcp_tool).parameters
+        assert param.name == "item"
