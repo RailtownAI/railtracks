@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import (
     Any,
     Callable,
@@ -52,14 +53,16 @@ class FunctionNodeBuilder(NodeBuilder):
         casted_instance._node_name = name or function.__name__
 
         tm = TypeMapper(function)
-        resolved_tool = (
-            tool_info
-            if tool_info is not None
-            else Tool.from_function(
+
+        @lru_cache(maxsize=1)
+        def resolve_tool() -> Tool:
+            if tool_info is not None:
+                return tool_info
+            return Tool.from_function(
                 function, name=name, details=tool_details, params=tool_params
             )
-        )
-        casted_instance._tool_info = lambda: resolved_tool
+
+        casted_instance._tool_info = resolve_tool
 
         casted_instance._prepare_arguments = tm.convert_kwargs_to_appropriate_types
 
