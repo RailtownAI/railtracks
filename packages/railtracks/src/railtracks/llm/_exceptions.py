@@ -53,7 +53,13 @@ class ProviderAuthenticationError(ProviderError):
 
 class RetryError(ProviderError):
     """
-    Raised when an error occurs during an LLM call that is being retried.
+    Raised when every attempt of a retried call fails.
+
+    The retried call can be an LLM call (``retry_approach=`` on a model) or a whole
+    node (``middleware.Retry``), so the message names neither. It names the last
+    exception instead, for example
+    ``Failed after 2 attempts (exponential retry): GatewayTimeout: gateway did not respond``.
+    Without exceptions in ``exception_list``, ``message`` takes its place.
     """
 
     def __init__(
@@ -63,8 +69,17 @@ class RetryError(ProviderError):
         notes: list[str],
         exception_list: list[Exception],
     ):
+        last = exception_list[-1] if exception_list else None
+        if last is None:
+            detail = message
+        else:
+            detail = (
+                f"{type(last).__name__}: {last}" if str(last) else type(last).__name__
+            )
+        attempts = len(exception_list)
+        noun = "attempt" if attempts == 1 else "attempts"
         full_message = (
-            f"LLM call failed after retries from {retry_method} retry: {message}"
+            f"Failed after {attempts} {noun} ({retry_method} retry): {detail}"
         )
         self.message = message
         self.notes = notes

@@ -338,3 +338,78 @@ class TestACallWithRetry:
             await retry.acall_with_retry(flaky)
 
         assert mock_sleep.call_args_list == [call(5.0), call(10.0)]
+
+
+# ---------------------------------------------------------------------------
+# RetryError message
+# ---------------------------------------------------------------------------
+
+
+class GatewayTimeoutError(Exception):
+    pass
+
+
+class TestRetryErrorMessage:
+    def test_names_the_attempts_and_the_last_exception(self):
+        err = RetryError(
+            "exponential",
+            "Max retries exceeded",
+            [],
+            [
+                GatewayTimeoutError("first"),
+                GatewayTimeoutError("gateway did not respond"),
+            ],
+        )
+
+        assert str(err) == (
+            "Failed after 2 attempts (exponential retry): "
+            "GatewayTimeoutError: gateway did not respond"
+        )
+
+    def test_does_not_say_llm_call(self):
+        err = RetryError(
+            "fixed", "Max retries exceeded", [], [GatewayTimeoutError("x")]
+        )
+
+        assert "LLM call" not in str(err)
+
+    def test_single_attempt_is_singular(self):
+        err = RetryError(
+            "fixed", "Max retries exceeded", [], [GatewayTimeoutError("x")]
+        )
+
+        assert (
+            str(err) == "Failed after 1 attempt (fixed retry): GatewayTimeoutError: x"
+        )
+
+    def test_exception_without_a_message_uses_the_class_name(self):
+        err = RetryError("linear", "Max retries exceeded", [], [GatewayTimeoutError()])
+
+        assert str(err) == "Failed after 1 attempt (linear retry): GatewayTimeoutError"
+
+    def test_empty_exception_list_uses_the_message(self):
+        err = RetryError("x", "y", [], [])
+
+        assert str(err) == "Failed after 0 attempts (x retry): y"
+
+    def test_attributes_are_kept(self):
+        exceptions = [GatewayTimeoutError("x")]
+        err = RetryError("fixed", "Max retries exceeded", ["a note"], exceptions)
+
+        assert err.message == "Max retries exceeded"
+        assert err.notes == ["a note"]
+        assert err.exception_list is exceptions
+
+    def test_retry_approach_raises_the_new_message(self):
+        with patch("railtracks.llm.retries.base.time.sleep"):
+            retry = FixedRetry(max_tries=2, delay=0.0)
+            with pytest.raises(RetryError) as exc_info:
+                retry.call_with_retry(
+                    lambda: (_ for _ in ()).throw(_rate_limit_error())
+                )
+
+        message = str(exc_info.value)
+        assert message.startswith(
+            "Failed after 2 attempts (fixed retry): RateLimitError"
+        )
+        assert "rate limited" in message
