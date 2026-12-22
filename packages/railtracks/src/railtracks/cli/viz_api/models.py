@@ -298,7 +298,8 @@ class SessionMiddleware(BaseModel):
     unless explicitly asked for — see :func:`queries._middleware_rows_cte`.
     """
 
-    middleware_name: str
+    #: Null when the session never recorded the middleware's creation.
+    middleware_name: str | None
     kind: MiddlewareKind
     band: MiddlewareBand
     #: Worst outcome this middleware produced in this session.
@@ -798,7 +799,8 @@ class MiddlewareSummary(BaseModel):
     which is the log's job rather than this one's.
     """
 
-    middleware_name: str
+    #: Null when the session never recorded the middleware's creation.
+    middleware_name: str | None
     kind: MiddlewareKind
     band: MiddlewareBand
     #: Times this middleware ran across everything matching the filters.

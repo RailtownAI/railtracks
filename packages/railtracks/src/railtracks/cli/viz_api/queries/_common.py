@@ -9,8 +9,9 @@ eventually disagree with the first, which is the failure the shared ``WHERE``
 clause discipline elsewhere in this package exists to prevent.
 
 The CTE constants below are the denormalizing joins reused by multiple
-modules — session flow, node name, middleware name, and LLM creation. Each is a self-contained CTE without punctuation; callers add
-commas where they chain fragments.
+modules — session flow, node name, middleware name, and LLM creation. Each is
+a self-contained CTE without punctuation; callers add commas where they chain
+fragments.
 """
 
 from __future__ import annotations

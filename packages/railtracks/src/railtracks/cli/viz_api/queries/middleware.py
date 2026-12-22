@@ -175,7 +175,7 @@ def _middleware_rows_cte() -> str:
         + ","
         + f"""
     mw_kinds AS (
-      SELECT parent_middleware_type_id           AS type_id,
+      SELECT CAST(parent_middleware_type_id AS VARCHAR) AS type_id,
              {_MIDDLEWARE_KIND_CASE}   AS kind,
              CASE WHEN BOOL_OR(spatial_parent_type = 'llm_and_middleware')
                   THEN {_BAND_LLM_LITERAL} ELSE {_BAND_NODE_LITERAL} END   AS band
@@ -205,7 +205,9 @@ def _middleware_rows_cte() -> str:
              ev.event_type LIKE '%.failure' AS is_failure,
              ev.exception_message,
              ev.exception_name,
-             -- a guard's or verifier's own .failure is always its own exception
+             -- a guard's or verifier's own .failure wraps only its own code
+             -- (guardrails/llm/concrete.py, post_llm.py), so it is always raised
+             -- there; recheck this if those emitters start wrapping the call
              CASE WHEN ev.event_type = 'middleware.failure'
                   THEN ev.raised_here IS TRUE
                   ELSE ev.event_type LIKE '%.failure'
@@ -237,7 +239,8 @@ def _middleware_rows_cte() -> str:
       LEFT JOIN mw_names nm
         ON nm.scope_id = ev.scope_id
        AND nm.type_id = CAST(ev.parent_middleware_type_id AS VARCHAR)
-      LEFT JOIN mw_kinds kd ON kd.type_id = ev.parent_middleware_type_id
+      LEFT JOIN mw_kinds kd
+        ON kd.type_id = CAST(ev.parent_middleware_type_id AS VARCHAR)
     )"""
     )
 
@@ -350,7 +353,7 @@ def _middleware_filters(
         params.extend(flow_names)
     if not include_internal:
         predicates.append(
-            f"m.middleware_name NOT IN ({', '.join('?' for _ in _INTERNAL_MIDDLEWARE_NAMES)})"
+            f"COALESCE(m.middleware_name, '') NOT IN ({', '.join('?' for _ in _INTERNAL_MIDDLEWARE_NAMES)})"
         )
         params.extend(_INTERNAL_MIDDLEWARE_NAMES)
 
@@ -496,7 +499,7 @@ def list_middleware_filter_options(
     internal_clause = (
         ""
         if include_internal
-        else " WHERE middleware_name NOT IN ("
+        else " WHERE COALESCE(middleware_name, '') NOT IN ("
         + ", ".join("?" for _ in _INTERNAL_MIDDLEWARE_NAMES)
         + ")"
     )
@@ -536,7 +539,9 @@ def list_middleware_filter_options(
         key=lambda k: kind_order.index(k) if k in kind_order else len(kind_order),
     )
     return {
-        "middleware_names": sorted({r["middleware_name"] for r in group_rows}),
+        "middleware_names": sorted(
+            {r["middleware_name"] for r in group_rows if r["middleware_name"]}
+        ),
         "kinds": kinds,
         "bands": sorted({r["band"] for r in group_rows if r["band"]}),
         "flow_names": [r["flow_name"] for r in flow_rows],
@@ -604,7 +609,7 @@ def list_middleware_by_session(
            MIN(m.timestamp)                                          AS first_at
     FROM m
     WHERE {_in_clause("m.session_id", ids)}
-      AND m.middleware_name NOT IN
+      AND COALESCE(m.middleware_name, '') NOT IN
           ({", ".join("?" for _ in _INTERNAL_MIDDLEWARE_NAMES)})
     GROUP BY m.session_id, m.middleware_name, m.kind, m.band
     ORDER BY m.session_id, first_at ASC
