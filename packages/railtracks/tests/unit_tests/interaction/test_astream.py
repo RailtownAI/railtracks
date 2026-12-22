@@ -127,7 +127,13 @@ async def test_cancelling_the_reader_cancels_and_closes_the_run(writer, slow_llm
     assert reader_context == {"present": False}
     assert not is_context_present()
     assert await _settle() == []
-    assert [e.payload["status"] for e in _completed(writer.events)] == ["failure"]
+    [terminal] = _completed(writer.events)
+    assert terminal.payload["status"] == "failure"
+    assert terminal.payload["outcome"] == "cancelled"
+    [destruction] = [e for e in writer.events if e.event_type == "node.destruction"]
+    assert destruction.payload["status"] == "cancelled"
+    assert destruction.payload["attempt_id"] == terminal.payload["attempt_id"]
+    assert writer.events[-1] is terminal
 
 
 async def test_a_cancelled_reader_sees_the_run_closed_first(writer, slow_llm):
@@ -152,15 +158,52 @@ async def test_a_cancelled_reader_sees_the_run_closed_first(writer, slow_llm):
 
 
 async def test_a_failing_run_end_still_closes_the_session(mock_llm, monkeypatch):
-    async def _failing_end_top_level(start_time, error):
-        raise RuntimeError("end_top_level failed")
+    async def _failing_finalize(attempt, end_on_error):
+        raise RuntimeError("finalization failed")
 
-    monkeypatch.setattr(
-        "railtracks.interaction._astream.end_top_level", _failing_end_top_level
-    )
+    monkeypatch.setattr("railtracks.interaction.utils._finalize", _failing_finalize)
     stream = rt.astream(_agent(mock_llm(custom_response="Echo")), user_input="go")
     async for _ in stream:
         pass
 
     assert not is_context_present()
     assert await _settle() == []
+
+
+async def test_nested_stream_reader_cancellation_leaves_parent_running(
+    writer, mock_llm
+):
+    first_chunk = asyncio.Event()
+    stopped = asyncio.Event()
+
+    class _CancellableLLM(mock_llm):
+        async def _astream_chat(self, messages, **kwargs):
+            try:
+                yield "a"
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+    async def read():
+        async for _ in rt.astream(_agent(_CancellableLLM()), user_input="go"):
+            first_chunk.set()
+
+    @rt.function_node
+    async def entry() -> str:
+        """Stop the nested stream and continue this invocation."""
+        reader = asyncio.create_task(read())
+        await asyncio.wait_for(first_chunk.wait(), timeout=2)
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+        assert stopped.is_set()
+        assert not _completed(writer.events)
+        rt.context.put("continued", True)
+        return "continued"
+
+    assert await rt.call(entry) == "continued"
+    [terminal] = _completed(writer.events)
+    assert terminal.payload["outcome"] == "success"
+    assert {
+        e.payload["status"] for e in writer.events if e.event_type == "node.destruction"
+    } == {"success", "cancelled"}

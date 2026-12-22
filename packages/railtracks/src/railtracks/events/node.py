@@ -133,11 +133,11 @@ class NodeResponse(NodeEventBase):
 @dataclass(kw_only=True)
 class NodeDestruction(NodeEventBase):
     """The node's final outcome, outside its middleware. The failure fields are set when
-    `status` is `"failure"` and left None when it is `"success"`."""
+    the node raises an error."""
 
     response: Any
     duration_seconds: float
-    status: Literal["success", "failure"]
+    status: Literal["success", "failure", "cancelled", "abandoned"]
     exception_name: str | None = None
     exception_message: str | None = None
     traceback: str | None = None

@@ -26,7 +26,7 @@ from ._base import (
     NoSpatialParent,
     SessionEventBase,
 )
-from .send import emit, emit_nowait
+from .send import emit_nowait
 
 logger = get_rt_logger(__name__)
 
@@ -151,7 +151,7 @@ def _recording_level() -> ContextEventsLevel:
     return _context_events_level()
 
 
-async def emit_snapshot(event_cls: type[ContextSnapshotBase]) -> None:
+def emit_snapshot(event_cls: type[ContextSnapshotBase]) -> None:
     """Emit a whole-context snapshot, swallowing any failure to take it."""
     level = _recording_level()
     if level == ContextEventsLevel.OFF:
@@ -165,7 +165,7 @@ async def emit_snapshot(event_cls: type[ContextSnapshotBase]) -> None:
         logger.exception("observability: failed to snapshot for %s", event_cls.__name__)
         return
 
-    await emit(event)
+    emit_nowait(event)
 
 
 def record_get(key: str, value: Any) -> None:

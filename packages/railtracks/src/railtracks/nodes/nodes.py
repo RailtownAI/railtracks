@@ -1,18 +1,24 @@
 from __future__ import annotations
 
-import asyncio
 import inspect
 import time
 import uuid
 from abc import ABC, abstractmethod
+from contextvars import copy_context
 from copy import deepcopy
 from typing import Any, Generic, Literal, ParamSpec, TypeVar
 
+from railtracks._attempt import (
+    accepts_work,
+    bind_request,
+    current_request,
+    run_in_worker,
+)
 from railtracks.events.node import (
     NodeDestruction,
     failure_details,
 )
-from railtracks.events.send import emit
+from railtracks.events.send import emit, emit_nowait
 from railtracks.llm.middleware import ModelMiddleware
 from railtracks.llm.tools.tool import Tool, to_tool_name
 from railtracks.middleware.chain import MiddlewareChain
@@ -95,7 +101,7 @@ class Node(ABC, Generic[_P, _TOutput]):
                 ):  # check if the method is a coroutine
                     return await method(self, *args, **kwargs)
                 else:
-                    return await asyncio.to_thread(method, self, *args, **kwargs)
+                    return await run_in_worker(method, self, *args, **kwargs)
 
             setattr(cls, method_name, async_wrapper)
 
@@ -165,14 +171,28 @@ class Node(ABC, Generic[_P, _TOutput]):
                 result = await self.invoke(*a, **kw)
                 return result
 
+        async def record_outcome(event: NodeDestruction) -> None:
+            request = current_request.get()
+            if request is not None and not accepts_work(request.attempt, request):
+                return
+            if request is not None and request.running_workers():
+                scope = copy_context()
+
+                def publish() -> None:
+                    with bind_request(None):
+                        emit_nowait(event)
+
+                request.record_outcome = lambda: scope.run(publish)
+            else:
+                await emit(event)
+
         # reassigned per-call since Node.safe_copy() means __init__'s closure can go stale
         self.middleware.get_scope_manager = lambda: self._scope_manager
         start_time = time.perf_counter()
         try:
             result = await self.middleware.run(body, *args, **kwargs)
-        # a cancelled node, cut off as the loop shuts down, has no outcome to report
         except Exception as error:
-            await emit(
+            await record_outcome(
                 NodeDestruction(
                     response=None,
                     duration_seconds=time.perf_counter() - start_time,
@@ -181,7 +201,7 @@ class Node(ABC, Generic[_P, _TOutput]):
                 )
             )
             raise
-        await emit(
+        await record_outcome(
             NodeDestruction(
                 response=result,
                 duration_seconds=time.perf_counter() - start_time,

@@ -169,16 +169,16 @@ class ExecutionInfo:
 
             start_time = all_parents[-1].stamp.time
 
-            assert len([x for x in all_parents if x.status == "Completed"]) <= 1
             end_time = None
             for req in all_parents:
-                if req.status in ["Completed", "Failed"]:
+                if req.closed:
                     end_time = req.stamp.time
                     break
 
             entry = {
                 "name": info.name,
                 "run_id": parent_node_id,
+                "attempt_id": parent_request.attempt_id,
                 "nodes": info.node_forest.to_vertices(),
                 "status": parent_request.status,
                 "edges": info.request_forest.to_edges(),

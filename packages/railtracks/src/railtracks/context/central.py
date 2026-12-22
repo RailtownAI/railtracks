@@ -15,6 +15,12 @@ from typing import (
     NamedTuple,
 )
 
+from railtracks._attempt import (
+    RunAttempt,
+    SessionAttempts,
+    context_write,
+    current_attempt,
+)
 from railtracks.exceptions import ContextError
 
 if TYPE_CHECKING:
@@ -27,7 +33,7 @@ else:
 
 from railtracks.utils.config import ExecutorConfig
 
-from .external import ExternalContext, MutableExternalContext
+from .external import MutableExternalContext
 from .scope_link import ScopeLink
 from .session_context import ScopeEntry, ScopeKind, SessionContext
 
@@ -41,10 +47,14 @@ class RunnerContextVars:
         self,
         *,
         session_context: SessionContext,
-        external_context: ExternalContext,
+        external_context: MutableExternalContext,
+        session_attempts: SessionAttempts | None = None,
     ):
         self.session_context = session_context
         self.external_context = external_context
+        self.session_attempts = (
+            session_attempts if session_attempts is not None else SessionAttempts()
+        )
 
 
 runner_context: contextvars.ContextVar[RunnerContextVars | None] = (
@@ -93,6 +103,20 @@ def is_context_active() -> bool:
     """
     context = runner_context.get()
     return context is not None and context.session_context.is_active
+
+
+def get_attempt() -> RunAttempt | None:
+    """The attempt inherited by this scope, if it belongs to the current session."""
+    attempt = current_attempt.get()
+    context = runner_context.get()
+    if attempt is not None and context is not None:
+        if attempt.session_id == context.session_context.session_id:
+            return attempt
+    return None
+
+
+def _guard_context_write():
+    return context_write(get_attempt())
 
 
 def get_publisher() -> Publisher[RequestCompletionMessage]:
@@ -279,6 +303,7 @@ def restore_scope(scope: ScopeLink[ScopeEntry] | None, run_id: str | None):
     new_ctx = RunnerContextVars(
         session_context=new_session_context,
         external_context=ctx.external_context,
+        session_attempts=ctx.session_attempts,
     )
     token = runner_context.set(new_ctx)
     try:
@@ -336,6 +361,7 @@ def register_globals(
     flow_name: str | None = None,
     flow_id: str | None = None,
     session_name: str | None = None,
+    session_attempts: SessionAttempts | None = None,
 ) -> MutableExternalContext:
     """
     Register the global variables for the current thread.
@@ -352,11 +378,12 @@ def register_globals(
         flow_id=flow_id,
         session_name=session_name,
     )
-    e_c = MutableExternalContext(global_context_vars)
+    e_c = MutableExternalContext(global_context_vars, write_guard=_guard_context_write)
 
     runner_context_vars = RunnerContextVars(
         session_context=s_c,
         external_context=e_c,
+        session_attempts=session_attempts,
     )
 
     runner_context.set(runner_context_vars)
@@ -453,6 +480,7 @@ def _push_scope(entry: ScopeEntry, *, run_id: str | None = None) -> contextvars.
     new_ctx = RunnerContextVars(
         session_context=new_session_context,
         external_context=ctx.external_context,
+        session_attempts=ctx.session_attempts,
     )
     return runner_context.set(new_ctx)
 

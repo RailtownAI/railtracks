@@ -144,6 +144,8 @@ TParent = TypeVar("TParent", bound=Parent)
 
 @dataclass(kw_only=True)
 class SessionEventBase(ABC, Generic[TSpatialParent]):
+    attempt_id: str | None = field(init=False, default=None)
+
     spatial_parent: TSpatialParent | Unset = field(
         init=False, default=UNSET, metadata={"flatten": True}
     )

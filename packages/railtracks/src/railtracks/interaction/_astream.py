@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -12,26 +11,13 @@ from typing import (
     ParamSpec,
     TypeVar,
 )
-from uuid import uuid4
 
-from railtracks.context.central import (
-    activate_publisher,
-    get_local_config,
-    get_publisher,
-    is_context_active,
-    is_context_present,
-)
+from railtracks._attempt import current_request, wait_for_cleanup
+from railtracks.context.central import get_attempt, get_local_config, is_context_present
 from railtracks.exceptions import GlobalTimeOutError, NodeCreationError
-from railtracks.pubsub.messages import RequestCompletionMessage
-from railtracks.pubsub.utils import output_mapping
 from railtracks.utils.logging import get_rt_logger
 
-from .utils import (
-    begin_top_level,
-    end_top_level,
-    request_creation,
-    top_level_message_filter,
-)
+from .utils import execute_request, run_attempt
 
 if TYPE_CHECKING:
     from railtracks._session import Session
@@ -61,14 +47,14 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
 
     A `Stream` is also awaitable: `await stream` runs it to completion (discarding unread
     chunks) and returns the final result, which is useful when you break out of iteration
-    early but still want the result. The run always finishes; breaking does not cancel it.
+    early but still want the result. Breaking leaves the stream running within its attempt.
 
     The run is driven by a task the `Stream` owns, so it opens and closes its session
     whatever the reader does: a stream that is broken out of and never read again still
-    finishes and closes its run. Cancelling the reader while it waits for the next chunk
-    ends the run the way cancelling `await rt.call(...)` does: the run is recorded as
-    failed and its session closed, but work already in flight, such as a model call,
-    still finishes in the background. A cancellation landing elsewhere in the
+    finishes and closes its run if it owns the attempt. Cancelling the reader while it
+    waits for the next chunk stops the invocation and waits for bounded cleanup, as
+    cancelling `await rt.call(...)` does. Work whose exit cannot be confirmed is recorded as
+    abandoned. A cancellation landing elsewhere in the
     `async for` body never reaches the stream, so the run finishes normally.
 
     If the node raises, the exception propagates out of the `async for` loop (or the
@@ -104,23 +90,15 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
         self._args = args
         self._kwargs = kwargs
 
-        # identifies this run so the completion subscriber can match its terminal message
-        self._request_id = str(uuid4())
-
         self._queue: asyncio.Queue[tuple[str, Any]] | None = None
         self._driver: asyncio.Task[None] | None = None
         self._finished = False
         self._result: Any = _UNSET
         self._error: BaseException | None = None
-        self._sub_id: str | None = None
-        self._timeout: float | None = None
-        # set when this stream is the top-level request, not a call from inside a node
-        self._top_level_start: float | None = None
         # run-context hooks supplied by the caller (session setup/teardown lives there,
         # not in the Stream. see rt.astream)
         self._on_start = on_start
         self._on_close = on_close
-        self._closed = False
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -141,96 +119,38 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
         never lands in the reader's context."""
         assert self._queue is not None
         try:
-            done = await self._start()
-            # the session's publisher loop ends when the session closes, after which the
-            # run's completion can never arrive (e.g. a stream abandoned inside a node)
-            publisher_loop = get_publisher().pub_loop
-            assert publisher_loop is not None
-            finished, _ = await asyncio.wait(
-                {done, publisher_loop},
-                timeout=self._timeout,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if done not in finished:
-                if publisher_loop in finished:
-                    raise RuntimeError(
-                        "The session closed before the stream's run finished."
-                    )
-                assert self._timeout is not None
-                raise GlobalTimeOutError(timeout=self._timeout)
-            self._result = output_mapping(done.result())
-        except BaseException as e:
-            self._error = e
-            if isinstance(e, asyncio.CancelledError):
+            if self._on_start is not None:
+                self._on_start()
+            if get_attempt() is None:
+                async with run_attempt(self._node):
+                    self._result = await self._execute()
+            else:
+                self._result = await self._execute()
+        except BaseException as error:
+            self._error = error
+            if isinstance(error, asyncio.CancelledError):
                 raise
         finally:
             try:
-                await self._cleanup()
+                if self._on_close is not None:
+                    self._on_close()
             except Exception:
-                logger.exception("Failed to close the stream's run cleanly.")
+                logger.exception("Failed to close the stream's session.")
             finally:
                 self._queue.put_nowait(("done", None))
 
-    async def _start(self) -> asyncio.Future[RequestCompletionMessage]:
-        """Subscribes for the run's completion, then publishes the entry request with its
-        chunk queue attached. Returns the future the completion message lands on."""
-        assert self._queue is not None
-
-        # let the caller set up the run context (e.g. open a session); the Stream stays
-        # out of session lifecycle entirely.
-        if self._on_start is not None:
-            self._on_start()
-
-        if not is_context_active():
-            self._top_level_start = await begin_top_level(self._node)
-        await activate_publisher()
-        publisher = get_publisher()
-
-        # a fatal failure ends the whole run, so even a stream inside a node stops on one;
-        # otherwise it would wait for a completion the closed session can't deliver
-        is_done = top_level_message_filter(self._request_id)
-        done: asyncio.Future[RequestCompletionMessage] = (
-            asyncio.get_running_loop().create_future()
-        )
-
-        def _subscriber(message: RequestCompletionMessage) -> None:
-            if is_done(message) and not done.done():
-                done.set_result(message)
-
-        # subscribe BEFORE publishing the request so the completion can't be missed
-        self._sub_id = publisher.subscribe(_subscriber, name="astream subscriber")
-
-        self._timeout = get_local_config().timeout
-
-        # token chunks are written onto the queue directly by the streamed frame's LLM node
-        # (via the frame-local queue carried in its context)
-        await publisher.publish(
-            request_creation(
-                self._request_id, self._node, self._args, self._kwargs, self._queue
-            )
-        )
-        return done
-
-    async def _cleanup(self) -> None:
-        """Ends a top-level run, then hands teardown of the run context back to the
-        caller."""
-        if self._sub_id is not None:
-            try:
-                get_publisher().unsubscribe(self._sub_id)
-            except Exception:
-                # the publisher may already be gone (e.g. session shut down); nothing to do.
-                logger.debug("Failed to unsubscribe astream subscriber.", exc_info=True)
-            self._sub_id = None
-
-        # tear down whatever on_start set up (e.g. a session); run at most once.
-        if not self._closed:
-            self._closed = True
-            try:
-                if self._top_level_start is not None:
-                    await end_top_level(self._top_level_start, self._error)
-            finally:
-                if self._on_close is not None:
-                    self._on_close()
+    async def _execute(self) -> _TOutput:
+        timeout = get_local_config().timeout
+        budget = asyncio.timeout(timeout)
+        try:
+            async with budget:
+                return await execute_request(
+                    self._node, self._args, self._kwargs, self._queue
+                )
+        except asyncio.TimeoutError as error:
+            if not budget.expired():
+                raise
+            raise GlobalTimeOutError(timeout=timeout) from error
 
     # ------------------------------------------------------------------ iteration
 
@@ -252,8 +172,20 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
             assert self._driver is not None
             self._driver.cancel()
             self._finished = True
-            with contextlib.suppress(BaseException):
-                await self._driver
+            try:
+                await wait_for_cleanup(self._driver)
+            except asyncio.CancelledError:
+                pass
+            request = current_request.get()
+            attempt = get_attempt()
+            if (
+                request is not None
+                and request.stopping
+                and attempt is not None
+                and attempt.fatal_error is not None
+            ):
+                self._error = attempt.fatal_error
+                raise self._error
             raise
 
         if kind == "chunk":

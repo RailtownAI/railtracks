@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 from copy import deepcopy
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 from pydantic import BaseModel
 
+from railtracks._attempt import accepts_work, current_request, run_in_worker
 from railtracks.built_nodes._types import ModelSource
 from railtracks.built_nodes.llm.middleware.wrap_llm import wrap_llm
 from railtracks.context.central import get_stream_queue
@@ -74,7 +76,10 @@ async def _drain_to_queue(
     attached to that error so the streaming failure carries the same context as a buffered one.
     """
     final: Response | None = None
+    request = current_request.get()
     async for item in model_stream:
+        if request is not None and not accepts_work(request.attempt, request):
+            raise asyncio.CancelledError()
         if isinstance(item, Response):
             final = item
         elif isinstance(item, (str, MediaChunk)):
@@ -215,18 +220,15 @@ class ModelInvoker:
 
                 # _drain_to_queue returns the complete Response (or raises LLMError if the
                 # stream never produced one), mirroring the buffered branch below.
-                return await _drain_to_queue(model_stream, stream_queue, messages)
+                async with aclosing(model_stream):
+                    return await _drain_to_queue(model_stream, stream_queue, messages)
 
             if tools is not None and len(tools) > 0:
-                return await asyncio.to_thread(
-                    model.chat_with_tools, messages, tools=tools
-                )
+                return await run_in_worker(model.chat_with_tools, messages, tools=tools)
             elif schema is not None:
-                return await asyncio.to_thread(
-                    model.structured, messages, schema=schema
-                )
+                return await run_in_worker(model.structured, messages, schema=schema)
             else:
-                return await asyncio.to_thread(model.chat, messages)
+                return await run_in_worker(model.chat, messages)
 
         with self.get_scope_manager().enter_llm_call(model.id):
             return await self._middleware.run(_core_llm_call, messages, schema, tools)

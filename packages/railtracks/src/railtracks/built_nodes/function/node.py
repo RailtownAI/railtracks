@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import functools
 import inspect
 import warnings
@@ -20,6 +19,7 @@ from typing import (
 
 from typing_extensions import Never
 
+from railtracks._attempt import run_in_worker
 from railtracks.built_nodes.function.base import RTFunction
 from railtracks.exceptions import NodeCreationError
 from railtracks.middleware.core import Middleware, _MiddlewareSignature
@@ -310,7 +310,7 @@ def _single_function_node(
         sync_func = cast(Callable[_P, _TOutput], func)
 
         async def wrapped_function(*args: _P.args, **kwargs: _P.kwargs) -> _TOutput:
-            return await asyncio.to_thread(sync_func, *args, **kwargs)
+            return await run_in_worker(sync_func, *args, **kwargs)
 
         functools.update_wrapper(wrapped_function, func)
         unwrapped_func = wrapped_function

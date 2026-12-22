@@ -1,11 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from contextvars import copy_context
+from functools import partial
 from typing import TYPE_CHECKING, Any, Dict, List, ParamSpec, Tuple, TypeVar
 
-from ..context.central import restore_scope
-from ..events.node import NodeCreation
-from ..events.send import emit
+from .._attempt import (
+    OwnedRequest,
+    StoppedStatus,
+    accepts_work,
+    bind_request,
+    current_attempt,
+    run_in_worker,
+)
+from ..context.central import ContextVarScopeManager, restore_scope
+from ..events.node import NodeCreation, NodeDestruction
+from ..events.send import emit, emit_nowait
 from ..exceptions._base import is_fatal
 from ..execution.coordinator import Coordinator
 from ..execution.task import Task
@@ -27,12 +38,13 @@ from ..utils.publisher import Publisher
 
 # all the things we need to import from RT directly.
 # all the things we need to import from RT directly.
-from .request import Cancelled, Failure
+from .request import Abandoned, Cancelled, Failure
 from .utils import create_sub_state_info
 
 if TYPE_CHECKING:
     from railtracks.utils.config import ExecutorConfig
 
+from railtracks.llm._workers import worker_runner
 from railtracks.nodes.nodes import Node
 from railtracks.utils.logging.create import get_lifecycle_logger, get_rt_logger
 from railtracks.utils.profiling import Stamp
@@ -44,6 +56,21 @@ lifecycle_logger = get_lifecycle_logger()
 
 _TOutput = TypeVar("_TOutput")
 _P = ParamSpec("_P")
+
+
+def execution_result_callback(execution: OwnedRequest):
+    """Wake a request's waiter if its task exited without a completion message."""
+
+    def task_done(task: asyncio.Task[None]) -> None:
+        try:
+            task.result()
+        except BaseException as error:
+            if execution is execution.attempt.root:
+                execution.attempt.close_admission()
+            if not execution.completion.done():
+                execution.completion.set_exception(error)
+
+    return task_done
 
 
 class RTState:
@@ -91,17 +118,32 @@ class RTState:
         if isinstance(item, RequestFinishedBase):
             await self.handle_result(item)
         if isinstance(item, RequestCreation):
-            with restore_scope(item.current_scope, item.current_run_id):
-                assert item.new_request_id not in self._request_heap.heap().keys()
+            execution = item.execution
+            if execution is None:
+                return
+            attempt = execution.attempt
+            if execution.stopping or not accepts_work(attempt, execution.parent):
+                execution.finish()
+                execution.completion.cancel()
+                return
 
-                await self.call_nodes(
-                    parent_node_id=item.current_node_id,
-                    request_id=item.new_request_id,
-                    node=item.new_node_type,
-                    args=item.args,
-                    kwargs=item.kwargs,
-                    stream_queue=item.stream_queue,
-                )
+            token = current_attempt.set(attempt)
+            try:
+                with (
+                    restore_scope(item.current_scope, item.current_run_id),
+                    bind_request(None),
+                ):
+                    await self.call_nodes(
+                        parent_node_id=item.current_node_id,
+                        request_id=item.new_request_id,
+                        node=item.new_node_type,
+                        args=item.args,
+                        kwargs=item.kwargs,
+                        stream_queue=item.stream_queue,
+                        execution=execution,
+                    )
+            finally:
+                current_attempt.reset(token)
 
     def shutdown(self):
         """
@@ -148,6 +190,7 @@ class RTState:
         node: type[Node[_P, _TOutput]],
         args,
         kwargs,
+        attempt_id: str | None = None,
     ) -> tuple[str, Node[_P, _TOutput]]:
         """
         Creates a node using the creator function (node).
@@ -161,6 +204,7 @@ class RTState:
             node: The Node you would like to create
             args: The arguments to pass to the node
             kwargs: The keyword arguments to pass to the node
+            attempt_id: The attempt that owns the node and request.
 
         Returns:
             The request id of the request created between parent and child.
@@ -193,6 +237,7 @@ class RTState:
             input_kwargs=[kwargs],
             stamp=stamp,
             request_ids=[request_id],
+            attempt_id=attempt_id,
         )
 
         lifecycle_logger.info(request_creation_obj.to_logging_msg())
@@ -208,6 +253,7 @@ class RTState:
         args,
         kwargs,
         stream_queue: asyncio.Queue[Any] | None = None,
+        execution: OwnedRequest | None = None,
     ):
         """
         This function will handle the creation of the node and the subsequent running of the node returning the result.
@@ -222,7 +268,8 @@ class RTState:
             args: The arguments to pass to the node.
             kwargs: The keyword arguments to pass to the node.
             stream_queue: When set, the created node is the entry of a streamed invocation and
-                writes its LLM chunks onto this queue (frame-local, see `rt.astream`).
+                writes its LLM chunks onto this queue (frame-local, see rt.astream).
+            execution: The owning attempt's handle for the request.
 
         Returns:
             The output of the node that was run. It will match the output type of the child node that was run.
@@ -236,6 +283,7 @@ class RTState:
                 node=node,
                 args=args,
                 kwargs=kwargs,
+                attempt_id=execution.attempt.id if execution is not None else None,
             )
             creation_event = NodeCreation(
                 node_id=node_instance.uuid,
@@ -250,21 +298,79 @@ class RTState:
                 node_name=node.name() if hasattr(node, "name") else "Unknown",
                 exception=e,
             )
-            await self.publisher.publish(
-                RequestCreationFailure(
-                    request_id=request_id,
-                    error=e,
-                )
-            )
+            failure = RequestCreationFailure(request_id=request_id, error=e)
             logger.exception(rfa.to_logging_msg())
-            raise e
+            if execution is None:
+                await self.publisher.publish(failure)
+                raise
+            execution.finish()
+            if execution is execution.attempt.root:
+                execution.attempt.close_admission()
+            if not execution.completion.done():
+                execution.completion.set_result(failure)
+            return
 
-        # you have to run this in a task so it isn't blocking other completions
+        if execution is not None:
+            scope = copy_context()
+            node_id = node_instance.uuid
+
+            def record_stop(status: StoppedStatus) -> None:
+                scope.run(self._record_stopped_request, execution, node_id, status)
+
+            execution.record_stop = record_stop
+            with bind_request(execution):
+                execution.task = asyncio.create_task(
+                    self._run_owned_request(execution, stream_queue),
+                    name=f"Railtracks request {request_id}",
+                )
+            execution.task.add_done_callback(execution_result_callback(execution))
+            return execution.task
+
+        # Run outside the publisher loop so other requests can be admitted.
         outputs = asyncio.create_task(
             self._run_request(request_id, stream_queue=stream_queue)
         )
 
         return outputs
+
+    def _record_stopped_request(
+        self, execution: OwnedRequest, node_id: str, status: StoppedStatus
+    ) -> None:
+        stamp = self._stamper.create_stamp(
+            f"{status.capitalize()} request {execution.id}"
+        )
+        self._request_heap.update(
+            execution.id, Abandoned if status == "abandoned" else Cancelled, stamp
+        )
+        self.rc_coordinator.stop_job(execution.id, status)
+        with ContextVarScopeManager().enter_node(node_id):
+            emit_nowait(
+                NodeDestruction(
+                    response=None,
+                    duration_seconds=time.perf_counter() - execution.start_time,
+                    status=status,
+                )
+            )
+
+    async def _run_owned_request(
+        self, execution: OwnedRequest, stream_queue: asyncio.Queue[Any] | None
+    ) -> None:
+        token = worker_runner.set(run_in_worker)
+        try:
+            response = await self._run_request(execution.id, stream_queue)
+        finally:
+            worker_runner.reset(token)
+        if not accepts_work(execution.attempt, execution):
+            return
+        await self.handle_result(response, execution=execution)
+        self.rc_coordinator.handle_item(response)
+        execution.response_settled = True
+        if execution.record_outcome is None:
+            execution.finish()
+        if execution is execution.attempt.root:
+            execution.attempt.close_admission()
+        if not execution.completion.done():
+            execution.completion.set_result(response)
 
     # TODO handle the business around parent node with automatic checkpointing.
     def _create_new_request_set(
@@ -275,6 +381,7 @@ class RTState:
         input_kwargs: List[Dict[str, Tuple]],
         stamp: Stamp,
         request_ids: List[str | None] | None = None,
+        attempt_id: str | None = None,
     ) -> List[str]:
         """
         Creates a new set of requests from the provided details. Essentially we will be creating a new request from the
@@ -291,6 +398,7 @@ class RTState:
             input_kwargs: The list of keyword arguments to pass to each of the children nodes.
             request_ids: The list of request ids to use for each of the children nodes. I
             stamp: The stamp you would like to attach to each of the requests.
+            attempt_id: The owning attempt for the request set.
         """
 
         # note it is assumed that all of the children id are valid and have already been created.
@@ -304,7 +412,7 @@ class RTState:
         # to simplify we are going to create a new request for each child node with the parent as its source.
         request_ids = list(
             map(
-                self._request_heap.create,
+                partial(self._request_heap.create, attempt_id=attempt_id),
                 request_ids,
                 [parent_node] * len(children),
                 children,
@@ -347,7 +455,11 @@ class RTState:
         )
 
     async def _handle_failed_request(
-        self, failed_node_name: str, request_id: str, exception: Exception
+        self,
+        failed_node_name: str,
+        request_id: str,
+        exception: Exception,
+        execution: OwnedRequest | None = None,
     ):
         """
         Handles the provided exception for the given request identifier. It will publish a message to the publisher if
@@ -363,6 +475,7 @@ class RTState:
             failed_node_name: The name of the node that failed. This is used for logging and debugging.
             request_id: The request in which this error occurred
             exception: The exception thrown during this request.
+            execution: The owning request, when executing within an attempt.
 
         Returns:
             An object containing the error thrown during the request wrapped in a Failure object.
@@ -378,7 +491,16 @@ class RTState:
             lifecycle_logger.critical(
                 node_exception_action.to_logging_msg(), exc_info=exception
             )
-            await self.publisher.publish(FatalFailure(error=exception))
+            failure = FatalFailure(error=exception)
+            if execution is None:
+                await self.publisher.publish(failure)
+            else:
+                attempt = execution.attempt
+                attempt.fatal_error = exception
+                attempt.close_admission()
+                root = attempt.root
+                if root is not None and not root.completion.done():
+                    root.completion.set_result(failure)
             return Failure(exception)
 
         # for any other error we want it to bubble up so the user can handle.
@@ -430,7 +552,9 @@ class RTState:
         lifecycle_logger.info(request_completion_obj.to_logging_msg())
         return result
 
-    async def handle_result(self, result: RequestFinishedBase):
+    async def handle_result(
+        self, result: RequestFinishedBase, *, execution: OwnedRequest | None = None
+    ):
         """
         Handles the given request completion.
 
@@ -438,13 +562,17 @@ class RTState:
 
         This function will also handle successful requests in the same way.
 
+        Args:
+            result: The completed request's response.
+            execution: The owning request, when executing within an attempt.
+
         Raises:
             TypeError: If the provided result does not match any of the expected types.
         """
         if isinstance(result, RequestFailure):
             # if the node state is None, it means the node was never created so we don't need to handle it
             output = await self._handle_failed_request(
-                result.node.name(), result.request_id, result.error
+                result.node.name(), result.request_id, result.error, execution
             )
             returnable_result = result.error
 

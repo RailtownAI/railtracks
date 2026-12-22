@@ -13,6 +13,9 @@ from ._base import (
 )
 
 SessionStatus = Literal["success", "failure"]
+AttemptOutcome = Literal[
+    "success", "failure", "budget_exceeded", "cancelled", "infra_error"
+]
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -65,6 +68,7 @@ class SessionCompleted(SessionEventFamilyBase):
     failure that stopped the run, from a fatal error or a run with `end_on_error`."""
 
     status: SessionStatus
+    outcome: AttemptOutcome
     error: str | None
     duration_seconds: float
     fatal: bool = False

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import traceback
 import uuid
 from dataclasses import dataclass
 from functools import reduce
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from railtracks.utils.json.encoder import RTJSONEncoder
 from railtracks.utils.logging import get_rt_logger
 from railtracks.utils.profiling import Stamp
 from railtracks.utils.serialization.graph import Edge
@@ -19,6 +21,10 @@ logger = get_rt_logger(__name__)
 
 
 class Cancelled:
+    pass
+
+
+class Abandoned:
     pass
 
 
@@ -49,6 +55,8 @@ class RequestTemplate(AbstractLinkedObject):
     input: Tuple[Tuple, Dict]
     output: Optional[Any]
     parent: Optional[RequestTemplate]
+    attempt_id: str | None = None
+    recorded_output: Any = None
 
     def __repr__(self):
         return f"RequestTemplate({self.identifier}, {self.source_id}, {self.sink_id}, {self.output}, {self.stamp})"
@@ -66,7 +74,9 @@ class RequestTemplate(AbstractLinkedObject):
                 "input_args": self.input[0],
                 "input_kwargs": self.input[1],
                 "status": self.status,
-                "output": self.output,
+                "output": self.recorded_output
+                if self.attempt_id is not None
+                else self.output,
             },
             parent=self.parent.to_edge() if self.parent is not None else None,
         )
@@ -74,9 +84,9 @@ class RequestTemplate(AbstractLinkedObject):
     @property
     def closed(self):
         """
-        If the request has an output it is closed
+        A settled request has an update even when its output is None.
         """
-        return self.output is not None
+        return self.parent is not None or self.output is not None
 
     @property
     def is_insertion(self):
@@ -91,13 +101,13 @@ class RequestTemplate(AbstractLinkedObject):
         Gets the current status of the request.
         """
 
-        if self.output is not None:
-            if isinstance(self.output, Failure):
-                return "Failed"
-
-            return "Completed"
-        else:
-            return "Open"
+        if self.output is Cancelled:
+            return "Cancelled"
+        if self.output is Abandoned:
+            return "Abandoned"
+        if isinstance(self.output, Failure):
+            return "Failed"
+        return "Completed" if self.closed else "Open"
 
     def get_all_parents(self) -> List[RequestTemplate]:
         """
@@ -238,6 +248,8 @@ class RequestForest(Forest[RequestTemplate]):
         input_args: Tuple,
         input_kwargs: Dict,
         stamp: Stamp,
+        *,
+        attempt_id: str | None = None,
     ):
         """
         Creates a new instance of a request from the provided details and places it into the heap.
@@ -249,6 +261,7 @@ class RequestForest(Forest[RequestTemplate]):
             input_args (Tuple): The input arguments for the request
             input_kwargs (Dict): The input keyword arguments for the request
             stamp (Stamp): The stamp that you would like this request to be tied to.
+            attempt_id: The owning attempt, when created by an invocation.
 
         Returns:
             str: The identifier of the request that was created.
@@ -269,6 +282,7 @@ class RequestForest(Forest[RequestTemplate]):
                 output=None,
                 stamp=stamp,
                 parent=None,
+                attempt_id=attempt_id,
             )
 
             self._update_heap(new_request)
@@ -306,6 +320,17 @@ class RequestForest(Forest[RequestTemplate]):
                     f"Request with identifier {identifier} does not exist in the heap."
                 )
 
+            recorded_output = None
+            if (
+                old_request.attempt_id is not None
+                and output is not Cancelled
+                and output is not Abandoned
+            ):
+                try:
+                    recorded_output = json.loads(json.dumps(output, cls=RTJSONEncoder))
+                except Exception:
+                    recorded_output = f"< Unable to serialize {type(output)} >"
+
             linked_request = RequestTemplate(
                 identifier=identifier,
                 source_id=old_request.source_id,
@@ -313,7 +338,9 @@ class RequestForest(Forest[RequestTemplate]):
                 input=old_request.input,
                 output=output,
                 stamp=stamp,
-                parent=self._heap.get(identifier, None),
+                parent=old_request,
+                attempt_id=old_request.attempt_id,
+                recorded_output=recorded_output,
             )
             self._update_heap(linked_request)
 
