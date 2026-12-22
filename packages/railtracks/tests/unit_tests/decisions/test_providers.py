@@ -224,3 +224,21 @@ class TestGeminiDecisions:
         with pytest.raises(DecisionProviderError, match="explicit api_key"):
             await model.aask("Help!", DecisionSchema(predicate=[IS_URGENT]))
         assert posted == []
+
+    @pytest.mark.parametrize("key_env", ["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+    async def test_env_api_base_without_api_key_is_refused_before_sending(
+        self, posted, monkeypatch, key_env
+    ):
+        # litellm checks only the api_base= argument, so it would send the env key
+        monkeypatch.setenv("GEMINI_API_BASE", "https://proxy.example")
+        monkeypatch.setenv(key_env, "env-key")
+        model = GeminiDecisions("gemini-decision-1")
+        with pytest.raises(DecisionProviderError, match="GEMINI_API_BASE"):
+            await model.aask("Help!", DecisionSchema(predicate=[IS_URGENT]))
+        assert posted == []
+
+    async def test_env_api_base_with_api_key_is_sent(self, posted, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_BASE", "https://proxy.example")
+        model = GeminiDecisions("gemini-decision-1", api_key="test-key")
+        await model.aask("Help!", DecisionSchema(predicate=[IS_URGENT]))
+        assert posted == ["https://proxy.example/v1beta/decisions"]
