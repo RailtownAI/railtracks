@@ -9,12 +9,21 @@ from colorama import Fore, Style
 from .constants import cli_name
 
 
+def _print(message: str) -> None:
+    """Print a message, with a `?` for each character the output can't encode.
+
+    On Windows, output sent to a file or a pipe usually can't encode emoji.
+    """
+    encoding = sys.stdout.encoding or "utf-8"
+    print(message.encode(encoding, errors="replace").decode(encoding))
+
+
 def print_status(message: str) -> None:
-    print(f"[{cli_name}] {message}")
+    _print(f"[{cli_name}] {message}")
 
 
 def print_success(message: str) -> None:
-    print(f"[{cli_name}] {message}")
+    _print(f"[{cli_name}] {message}")
 
 
 def _colorize(message: str, color: str) -> str:
@@ -24,11 +33,11 @@ def _colorize(message: str, color: str) -> str:
 
 
 def print_warning(message: str) -> None:
-    print(_colorize(f"[{cli_name}] {message}", Fore.YELLOW))
+    _print(_colorize(f"[{cli_name}] {message}", Fore.YELLOW))
 
 
 def print_error(message: str) -> None:
-    print(_colorize(f"[{cli_name}] {message}", Fore.RED))
+    _print(_colorize(f"[{cli_name}] {message}", Fore.RED))
 
 
 def _print_update_available(legacy: bool = False) -> None:

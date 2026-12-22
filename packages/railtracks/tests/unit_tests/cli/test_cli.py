@@ -5,6 +5,7 @@ Basic unit tests for railtracks CLI functionality
 """
 
 import errno
+import io
 import json
 import os
 import shutil
@@ -45,6 +46,22 @@ from railtracks.cli.io import (
     print_warning,
 )
 from railtracks.cli.viz_server import RailtracksServer, app
+
+
+@pytest.mark.parametrize(
+    "print_message", [print_status, print_success, print_warning, print_error]
+)
+def test_prints_when_the_output_cannot_encode_emoji(monkeypatch, print_message):
+    """Windows encodes output sent to a file or a pipe as cp1252"""
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding="cp1252"))
+
+    print_message("🚀 running — ready")
+    sys.stdout.flush()
+
+    assert output.getvalue().decode("cp1252").strip() == (
+        "[railtracks] ? running — ready"
+    )
 
 
 class TestUtilityFunctions(unittest.TestCase):
