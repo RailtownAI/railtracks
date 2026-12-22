@@ -22,6 +22,16 @@ logger = get_rt_logger(__name__)
 
 _LabelFormatter = str | Callable[[Mapping[str, object], str], str]
 _LabelCache = set[tuple[int, str, str, str]]
+_MAX_LABEL_LENGTH = 200
+_TOOL_ERROR_PREFIX = "There was an error during tool execution: "
+
+
+def _result_keys(history: MessageHistory) -> _LabelCache:
+    return {
+        (index, message.tool_call_id, message.name, message.text)
+        for index, message in enumerate(history)
+        if isinstance(message, ToolMessage)
+    }
 
 
 class ToolStepLabeler(ModelOnlyMiddleware):
@@ -52,7 +62,7 @@ class ToolStepLabeler(ModelOnlyMiddleware):
         schema: type[BaseModel] | None,
         tools: list[Tool] | None,
     ) -> Response:
-        labels = self._labels_for_run()
+        labels = self._labels_for_run(message_history)
         pending = {}
         for index, message in enumerate(message_history):
             for tool_call in message.tool_calls:
@@ -83,7 +93,9 @@ class ToolStepLabeler(ModelOnlyMiddleware):
     ) -> str:
         formatter = self._formatters.get(tool_name)
         if formatter is None:
-            return tool_name
+            return self._shorten(tool_name)
+        if isinstance(formatter, str) and result.startswith(_TOOL_ERROR_PREFIX):
+            return self._shorten(tool_name)
         try:
             candidate = (
                 formatter.format_map(arguments)
@@ -92,12 +104,18 @@ class ToolStepLabeler(ModelOnlyMiddleware):
             )
             if not isinstance(candidate, str) or not candidate.strip():
                 raise ValueError("Tool formatter must return a nonempty string")
-            return candidate
+            return self._shorten(candidate)
         except Exception as error:  # noqa: BLE001 - bad formatters are non-fatal
             logger.warning("Tool formatter failed: %r", error)
-            return tool_name
+            return self._shorten(tool_name)
 
-    def _labels_for_run(self) -> _LabelCache:
+    @staticmethod
+    def _shorten(label: str) -> str:
+        if len(label) <= _MAX_LABEL_LENGTH:
+            return label
+        return label[: _MAX_LABEL_LENGTH - 1] + "…"
+
+    def _labels_for_run(self, message_history: MessageHistory) -> _LabelCache:
         scope = get_current_scope() if is_context_present() else None
         node_scope = (
             scope.find_link(lambda entry: entry.kind is ScopeKind.NODE)
@@ -124,7 +142,7 @@ class ToolStepLabeler(ModelOnlyMiddleware):
 
             self._labels_by_scope[scope_id] = (
                 ref(node_scope, remove_collected_scope),
-                set(),
+                _result_keys(message_history),
             )
             return self._labels_by_scope[scope_id][1]
 

@@ -1,6 +1,12 @@
 from unittest.mock import AsyncMock
 
-from railtracks.llm import AssistantMessage, MessageHistory, ToolCall, ToolMessage
+from railtracks.llm import (
+    AssistantMessage,
+    MessageHistory,
+    ToolCall,
+    ToolMessage,
+    UserMessage,
+)
 from railtracks.prebuilt.middleware import ToolStepLabeler
 from railtracks.prebuilt.middleware import tool_step_labeler as labeler_module
 
@@ -26,7 +32,7 @@ async def test_history_labels_reused_ids_without_mutating_messages(monkeypatch):
         formatters={"search": lambda args, result: f"{args['q']}: {result}"}
     )
     cache = set()
-    monkeypatch.setattr(labeler, "_labels_for_run", lambda: cache)
+    monkeypatch.setattr(labeler, "_labels_for_run", lambda history: cache)
     emit = AsyncMock()
     monkeypatch.setattr(labeler_module, "emit", emit)
     history = MessageHistory(
@@ -61,6 +67,29 @@ async def test_emit_failure_does_not_interrupt_model(monkeypatch):
     history = MessageHistory([ToolMessage("error", tool_call_id="id", name="search")])
     call = AsyncMock(return_value="ok")
     assert await labeler._middleware_fn(call, history, None, None) == "ok"
+
+
+def test_error_templates_fall_back_but_callables_receive_result():
+    error = "There was an error during tool execution: RuntimeError('failed')"
+    labeler = ToolStepLabeler(
+        formatters={"change": "Changed {target}", "search": lambda args, result: result}
+    )
+    assert labeler._label("change", {"target": "chart"}, error) == "change"
+    assert labeler._label("search", {}, error) == error
+
+
+def test_label_length_is_capped_for_templates_callables_and_fallbacks():
+    labeler = ToolStepLabeler(
+        formatters={"search": "Searched for {q}", "read": lambda args, result: result}
+    )
+    for label in (
+        labeler._label("search", {"q": "x" * 300}, ""),
+        labeler._label("read", {}, "x" * 300),
+        labeler._label("x" * 300, {}, ""),
+    ):
+        assert len(label) == 200
+        assert label.endswith("…")
+    assert labeler._label("read", {}, "x" * 200) == "x" * 200
 
 
 def test_flow_emits_label_and_preserves_result(tmp_path, mock_llm):
@@ -100,10 +129,24 @@ def test_flow_emits_label_and_preserves_result(tmp_path, mock_llm):
                 )
             ],
         )
-        response = rt.Flow("label-flow", agent).invoke("Make the chart blue")
+        history = MessageHistory(
+            [
+                UserMessage("Make the chart red"),
+                AssistantMessage(
+                    ToolCall(
+                        identifier="call-3",
+                        name="set_color",
+                        arguments={"target": "chart", "color": "red"},
+                    )
+                ),
+                ToolMessage("set:red", tool_call_id="call-3", name="set_color"),
+                UserMessage("Make the chart blue"),
+            ]
+        )
+        response = rt.Flow("label-flow", agent).invoke(history)
         assert [
             m.text for m in response.message_history if isinstance(m, ToolMessage)
-        ] == ["set:blue"]
+        ] == ["set:red", "set:blue"]
         (record,) = tmp_path.glob("*.jsonl")
         events = [
             json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()
