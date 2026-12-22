@@ -18,6 +18,7 @@ For testing purposes, you can add `alias railtracks="python railtracks.py"` to y
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import os
 import socket
@@ -147,13 +148,19 @@ def _warn_if_visual_deps_missing() -> None:
 
 
 def is_port_in_use(port):
-    """Check if a port is already in use"""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+    """Check if a port is already in use on any address `localhost` resolves to"""
+    addresses = socket.getaddrinfo("localhost", None, type=socket.SOCK_STREAM)
+    for family, kind, _, _, (host, _, *scope) in addresses:
         try:
-            sock.bind(("localhost", port))
-            return False  # Port is available
-        except OSError:
-            return True  # Port is in use
+            with socket.socket(family, kind) as sock:
+                # Matches how the server binds, so a port it just released counts as free.
+                if os.name == "posix":
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind((host, port, *scope))
+        except OSError as e:
+            if e.errno == errno.EADDRINUSE:
+                return True
+    return False
 
 
 def create_railtracks_dir():

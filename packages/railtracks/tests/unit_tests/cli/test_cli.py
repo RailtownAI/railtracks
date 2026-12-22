@@ -4,6 +4,7 @@
 Basic unit tests for railtracks CLI functionality
 """
 
+import errno
 import json
 import os
 import shutil
@@ -841,11 +842,49 @@ class TestPortChecking(unittest.TestCase):
         """Test port checking when socket operations fail"""
         # Mock socket to raise OSError
         mock_socket = MagicMock()
-        mock_socket.bind.side_effect = OSError("Socket error")
         mock_socket_class.return_value.__enter__.return_value = mock_socket
 
-        result = is_port_in_use(3030)
-        self.assertTrue(result)  # Should return True when socket fails to bind
+        for code, in_use in [
+            (errno.EADDRINUSE, True),
+            (errno.EACCES, False),
+            (errno.EADDRNOTAVAIL, False),
+        ]:
+            with self.subTest(code=errno.errorcode[code]):
+                mock_socket.bind.side_effect = OSError(code, "Socket error")
+                self.assertIs(is_port_in_use(3030), in_use)
+
+    @patch("railtracks.cli.socket.socket")
+    def test_port_checking_without_ipv6(self, mock_socket_class):
+        """An address family the machine doesn't support doesn't count as in use"""
+        mock_socket_class.side_effect = OSError(errno.EAFNOSUPPORT, "Unsupported")
+        self.assertFalse(is_port_in_use(3030))
+
+
+def test_port_is_in_use_when_only_ipv6_localhost_is_taken(monkeypatch):
+    addresses = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 0, 0, 0)),
+    ]
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as listener:
+        try:
+            listener.bind(("::1", 0))
+        except OSError:
+            pytest.skip("IPv6 loopback is not available")
+        listener.listen()
+        monkeypatch.setattr(
+            "railtracks.cli.socket.getaddrinfo", lambda *_, **__: addresses
+        )
+        assert is_port_in_use(listener.getsockname()[1])
+
+
+def test_port_is_free_right_after_its_server_stops():
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            connection, _ = listener.accept()
+            connection.close()
+            client.recv(1)
+    assert not is_port_in_use(port)
 
 
 class TestUIVersionTracking(unittest.TestCase):

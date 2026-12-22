@@ -46,6 +46,8 @@ side, pick another port with `--port`:
 railtracks viz --port 4000
 ```
 
+A UI installed before `--port` was added always reads its data from port 3031, so run `railtracks update` once before you use another port.
+
 The page doesn't update on its own. After a new run, press **Refresh** at the
 top right of any page to load it.
 
