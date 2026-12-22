@@ -51,7 +51,7 @@ The user wants to add middleware to a railtracks node/agent: $ARGUMENTS
 - When `rt.couple`-ing middleware onto a node that already has some, the new list is outermost — it runs before the existing middleware, so it can't be placed inside an existing auth check or retry.
 
 ### 4. Naming & observability
-- `name=` sets `Middleware.name`, which is recorded with the middleware's events and shown in the beta visualizer (`railtracks viz --beta`) — the same way guardrails write their `name` into every `GuardrailTrace.rail_name`. Give your middleware a real `name=` so it's identifiable in traces/logs instead of falling back to the wrapper function's `__name__`.
+- `name=` sets `Middleware.name`, which is recorded with the middleware's events and shown in the visualizer (`railtracks viz`) — the same way guardrails write their `name` into every `GuardrailTrace.rail_name`. Give your middleware a real `name=` so it's identifiable in traces/logs instead of falling back to the wrapper function's `__name__`.
 - Set `name=` when the same wrapper function is reused in more than one slot (e.g. one generic `retry_node` attached to several agents) and you need to tell instances apart.
 - `rt.couple(node, ..., name="...")` names the coupled node itself. Without it, the coupled node keeps the original's name, so the two can't be told apart in traces and can't both be tools of the same agent (their tool names collide). The new name also becomes the tool name.
 - Keep one concern per middleware function. A function that both logs and mutates the prompt makes the ordering question in §3 ambiguous — split it into two so each one has one clear rule for where it belongs in the list.
