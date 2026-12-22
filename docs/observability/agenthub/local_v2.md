@@ -39,14 +39,22 @@ The server opens at `http://localhost:3031`. Its API uses `/api/v2/...`
 routes, and interactive API documentation is available at
 `http://localhost:3031/docs`.
 
-If port 3031 is taken, or you want to compare runs from two projects side by
-side, pick another port with `--port`:
+### View several projects
 
-```bash title="Use another port"
+Every project shares the UI on port 3031, and `--port` sets the port of a project's data. With the first project running, start the second one on another port:
+
+```bash title="Add a second project"
+cd ../support-bot
 railtracks viz --port 4000
 ```
 
-A UI installed before `--port` was added always reads its data from port 3031, so run `railtracks update` once before you use another port.
+It opens in the same UI, listed under **Data source** by its folder's name. Switch projects there, or keep each one open in its own browser tab. The second server only has data, so opening `http://localhost:4000` takes you to the UI, and its API docs are at `http://localhost:4000/docs`.
+
+- **If no UI is running yet**, `--port` starts one on port 3031 as well.
+- **The UI stops with the command that started it.** To bring it back, run `railtracks viz` again in any project.
+- **If something else is using port 3031**, `railtracks viz --port 4000` serves both the UI and the data on port 4000.
+
+A UI installed before this feature can't show another project's data. Run `railtracks update` once in each project that has one.
 
 The page doesn't update on its own. After a new run, press **Refresh** at the
 top right of any page to load it.

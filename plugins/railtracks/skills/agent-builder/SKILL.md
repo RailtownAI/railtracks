@@ -229,7 +229,7 @@ pip install 'railtracks[visual]'
 railtracks init
 railtracks viz
 ```
-`railtracks viz` serves the UI at http://localhost:3031; add `--port N` if that port is taken. It blocks, so don't start it from inside the agent script.
+`railtracks viz` serves the UI at http://localhost:3031. If it's already running for another project, `railtracks viz --port N` adds this project to the same UI, with its data on port N. It blocks, so don't start it from inside the agent script.
 
 ---
 

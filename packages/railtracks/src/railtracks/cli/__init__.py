@@ -19,6 +19,7 @@ For testing purposes, you can add `alias railtracks="python railtracks.py"` to y
 from __future__ import annotations
 
 import errno
+import http.client
 import importlib.util
 import os
 import socket
@@ -49,6 +50,7 @@ from .constants import (
     BETA_UI_URL_ENV,
     DEFAULT_PORT,
     LEGACY_PORT,
+    UI_LINK_TAG,
     cli_directory,
     cli_name,
     legacy_ui_url,
@@ -152,6 +154,12 @@ def is_port_in_use(port):
     addresses = socket.getaddrinfo("localhost", None, type=socket.SOCK_STREAM)
     for family, kind, _, _, (host, _, *scope) in addresses:
         try:
+            # Binding to localhost can succeed while another app listens on every
+            # address, which would hide that app. So see if anything answers first.
+            with socket.socket(family, kind) as sock:
+                sock.settimeout(0.2)
+                if sock.connect_ex((host, port, *scope)) == 0:
+                    return True
             with socket.socket(family, kind) as sock:
                 # Matches how the server binds, so a port it just released counts as free.
                 if os.name == "posix":
@@ -161,6 +169,42 @@ def is_port_in_use(port):
             if e.errno == errno.EADDRINUSE:
                 return True
     return False
+
+
+def _serves_shared_ui(port: int) -> bool:
+    """Whether the UI on this local port can show another server's data."""
+    # Without the empty handler, an `http_proxy` setting also applies to localhost.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://localhost:{port}/", timeout=2) as response:
+            page = response.read(64 * 1024)
+    except (OSError, http.client.HTTPException):
+        return False
+    return UI_LINK_TAG.encode() in page
+
+
+def _find_ui(port: int, legacy: bool) -> tuple[int, bool]:
+    """Pick the port of the UI that shows the data on `port`.
+
+    Every project shares the UI on `DEFAULT_PORT`. The legacy UI can only show the
+    server it came from, so it stays on the data's own port.
+
+    Returns:
+        The UI's port, and whether another process already serves it.
+    """
+    if legacy or port == DEFAULT_PORT:
+        return port, False
+    if not is_port_in_use(DEFAULT_PORT):
+        return DEFAULT_PORT, False
+    if _serves_shared_ui(DEFAULT_PORT):
+        return DEFAULT_PORT, True
+
+    print_warning(
+        f"Port {DEFAULT_PORT} is taken by another app or an older railtracks UI, so "
+        f"this project gets its own UI on port {port}. To share an older railtracks "
+        f"UI, run `{cli_name} update` in its project first."
+    )
+    return port, False
 
 
 def create_railtracks_dir():
@@ -466,7 +510,7 @@ def _print_help():
     print(
         cmd(
             "viz",
-            f"Start the visualizer on port {DEFAULT_PORT}  {dim}(--port N uses another port, --legacy serves the legacy UI on {LEGACY_PORT}, --debug enables per-request query logging){rst}",
+            f"Start the visualizer on port {DEFAULT_PORT}  {dim}(--port N moves this project's data to port N, --legacy serves the legacy UI on {LEGACY_PORT}, --debug enables per-request query logging){rst}",
         )
     )
     print(
@@ -587,6 +631,52 @@ def _parse_port(flags: list[str], default: int) -> int:
     return int(value)
 
 
+def _run_viz(flags: list[str]) -> None:
+    """Handle `railtracks viz`: serve this project's data, and the UI if none is running."""
+    if not _visual_dependencies_available():
+        _exit_visual_deps_missing()
+
+    legacy = _parse_legacy("viz", flags)
+    debug = "--debug" in flags
+    port = _parse_port(flags, default=LEGACY_PORT if legacy else DEFAULT_PORT)
+    ui_subdir = _ui_subdir(legacy)
+
+    if is_port_in_use(port):
+        print_error(
+            f"Port {port} is in use. Stop the other server, or pass `--port` "
+            "to use another one."
+        )
+        sys.exit(1)
+
+    ui_port, ui_running = _find_ui(port, legacy)
+
+    from .viz_api._logging import set_debug
+    from .viz_server import RailtracksServer
+
+    set_debug(debug)
+    create_railtracks_dir()
+
+    if not ui_running:
+        ui_index = resolve_railtracks_home() / ui_subdir / "index.html"
+        if not ui_index.exists():
+            print_status(f"{_ui_label(legacy)} not found — downloading...")
+            download_and_extract_ui(legacy=legacy)
+
+        update_thread = threading.Thread(
+            target=check_for_ui_update, args=(legacy,), daemon=True
+        )
+        update_thread.start()
+
+    server = RailtracksServer(
+        port=port,
+        ui_subdir=ui_subdir,
+        legacy=legacy,
+        ui_port=ui_port,
+        ui_running=ui_running,
+    )
+    server.start()
+
+
 def main():
     """Main function"""
     if len(sys.argv) < 2:
@@ -602,39 +692,7 @@ def main():
     elif command == "update":
         update_railtracks(legacy=_parse_legacy(command, flags))
     elif command == "viz":
-        if not _visual_dependencies_available():
-            _exit_visual_deps_missing()
-
-        legacy = _parse_legacy(command, flags)
-        debug = "--debug" in flags
-        port = _parse_port(flags, default=LEGACY_PORT if legacy else DEFAULT_PORT)
-        ui_subdir = _ui_subdir(legacy)
-
-        if is_port_in_use(port):
-            print_error(
-                f"Port {port} is in use. Stop the other server, or pass `--port` "
-                "to use another one."
-            )
-            sys.exit(1)
-
-        from .viz_api._logging import set_debug
-        from .viz_server import RailtracksServer
-
-        set_debug(debug)
-        create_railtracks_dir()
-
-        ui_index = resolve_railtracks_home() / ui_subdir / "index.html"
-        if not ui_index.exists():
-            print_status(f"{_ui_label(legacy)} not found — downloading...")
-            download_and_extract_ui(legacy=legacy)
-
-        update_thread = threading.Thread(
-            target=check_for_ui_update, args=(legacy,), daemon=True
-        )
-        update_thread.start()
-
-        server = RailtracksServer(port=port, ui_subdir=ui_subdir, legacy=legacy)
-        server.start()
+        _run_viz(flags)
     elif command == "add":
         _run_add(sys.argv[2:])
     elif command == "agents-md":

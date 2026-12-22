@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +23,7 @@ from fastapi.testclient import TestClient
 from railtracks.cli import (
     SKILLS,
     SUPPORTED_TOOLS,
+    _serves_shared_ui,
     _visual_dependencies_available,
     add_skill,
     check_for_ui_update,
@@ -34,7 +36,7 @@ from railtracks.cli import (
     main,
     save_ui_version,
 )
-from railtracks.cli.constants import legacy_ui_url, ui_url
+from railtracks.cli.constants import UI_LINK_TAG, legacy_ui_url, ui_url
 from railtracks.cli.io import (
     _print_update_available,
     print_error,
@@ -765,6 +767,11 @@ class TestPortChecking(unittest.TestCase):
             result = is_port_in_use(test_port)
             self.assertTrue(result)
 
+    def test_is_port_in_use_by_an_app_on_every_address(self):
+        """An app listening on every address has the port on localhost too"""
+        with socket.create_server(("", 0)) as server:
+            self.assertTrue(is_port_in_use(server.getsockname()[1]))
+
     @patch("railtracks.cli.print_error")
     @patch("railtracks.cli.is_port_in_use", return_value=True)
     @patch("railtracks.cli._visual_dependencies_available", return_value=True)
@@ -1165,20 +1172,87 @@ def run_viz(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "flags, port, ui_subdir, legacy",
+    "flags, port, ui_subdir, legacy, ui_port",
     [
-        ([], 3031, "beta-ui", False),
-        (["--beta"], 3031, "beta-ui", False),
-        (["--legacy"], 3030, "ui", True),
-        (["--port", "4000"], 4000, "beta-ui", False),
-        (["--port=4000"], 4000, "beta-ui", False),
-        (["--legacy", "--port", "4001"], 4001, "ui", True),
-        (["--port=4001", "--legacy"], 4001, "ui", True),
+        ([], 3031, "beta-ui", False, 3031),
+        (["--beta"], 3031, "beta-ui", False, 3031),
+        (["--legacy"], 3030, "ui", True, 3030),
+        (["--port", "3031"], 3031, "beta-ui", False, 3031),
+        (["--port", "4000"], 4000, "beta-ui", False, 3031),
+        (["--port=4000"], 4000, "beta-ui", False, 3031),
+        (["--legacy", "--port", "4001"], 4001, "ui", True, 4001),
+        (["--port=4001", "--legacy"], 4001, "ui", True, 4001),
     ],
 )
-def test_viz_flags_pick_ui_and_port(run_viz, flags, port, ui_subdir, legacy):
+def test_viz_flags_pick_ui_and_port(run_viz, flags, port, ui_subdir, legacy, ui_port):
     mocks = run_viz(*flags)
-    mocks.server.assert_called_once_with(port=port, ui_subdir=ui_subdir, legacy=legacy)
+    mocks.server.assert_called_once_with(
+        port=port,
+        ui_subdir=ui_subdir,
+        legacy=legacy,
+        ui_port=ui_port,
+        ui_running=False,
+    )
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_viz_port_joins_a_running_ui_or_brings_its_own(
+    run_viz, monkeypatch, capsys, shared
+):
+    monkeypatch.setattr("railtracks.cli.is_port_in_use", lambda port: port == 3031)
+    monkeypatch.setattr("railtracks.cli._serves_shared_ui", lambda port: shared)
+
+    mocks = run_viz("--port", "4000")
+
+    mocks.server.assert_called_once_with(
+        port=4000,
+        ui_subdir="beta-ui",
+        legacy=False,
+        ui_port=3031 if shared else 4000,
+        ui_running=shared,
+    )
+    assert mocks.download.called is not shared
+    note = "Port 3031 is taken by another app or an older railtracks UI"
+    assert (note in capsys.readouterr().out) is not shared
+
+
+@pytest.mark.parametrize(
+    "status, page, shared",
+    [
+        (200, f"<head>{UI_LINK_TAG} /></head>", True),
+        (200, "<title>Conductr Local</title>", False),
+        (404, UI_LINK_TAG, False),
+    ],
+)
+def test_serves_shared_ui_reads_the_running_page(monkeypatch, status, page, shared):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(page.encode())
+
+        def log_message(self, *args):
+            pass
+
+    # A proxy setting must not send the check for a local port somewhere else.
+    monkeypatch.setenv("http_proxy", "http://localhost:1")
+    with HTTPServer(("localhost", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        assert _serves_shared_ui(server.server_port) is shared
+        server.shutdown()
+
+
+def test_serves_shared_ui_is_false_for_a_port_that_does_not_speak_http():
+    with socket.create_server(("localhost", 0)) as server:
+
+        def answer():
+            connection, _ = server.accept()
+            with connection:
+                connection.recv(1024)
+                connection.sendall(b"not http\r\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+        assert _serves_shared_ui(server.getsockname()[1]) is False
 
 
 def test_viz_downloads_v2_when_only_legacy_ui_is_installed(run_viz):
@@ -1242,24 +1316,111 @@ def test_init_and_update_pick_the_ui_to_download(monkeypatch, tmp_path, argv, le
     urlopen.assert_called_once_with(legacy_ui_url if legacy else ui_url)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_server_uses_its_port_and_warns_only_for_v2(monkeypatch, capsys, legacy):
+@pytest.fixture
+def start_server(monkeypatch, tmp_path):
+    """Start a `RailtracksServer` in the project `my agent`, with uvicorn mocked.
+
+    Returns the uvicorn server and the address the browser was sent to.
+    """
+    monkeypatch.setenv("RAILTRACKS_HOME", str(tmp_path / "my agent"))
     monkeypatch.setattr("railtracks.cli.viz_server._UI_SUBDIR", "beta-ui")
-    monkeypatch.setattr("railtracks.cli.viz_server.uvicorn.Server", MagicMock())
+    monkeypatch.setattr("railtracks.cli.viz_server._UI_PORT", None)
+    uvicorn_server = MagicMock()
+    monkeypatch.setattr("railtracks.cli.viz_server.uvicorn.Server", uvicorn_server)
     monkeypatch.setattr("railtracks.cli.viz_server.time.sleep", lambda _: None)
     opened = threading.Event()
     browser = MagicMock(side_effect=lambda _: opened.set())
     monkeypatch.setattr("railtracks.cli.viz_server.webbrowser.open", browser)
 
-    server = RailtracksServer(port=4000, legacy=legacy)
-    server.start()
+    def start(**kwargs):
+        RailtracksServer(**kwargs).start()
+        assert opened.wait(timeout=5)
+        browser.assert_called_once()
+        return uvicorn_server, browser.call_args.args[0]
 
-    assert opened.wait(timeout=5)
-    browser.assert_called_once_with("http://localhost:4000")
-    assert server.config.port == 4000
+    return start
+
+
+@pytest.mark.parametrize(
+    "legacy, url",
+    [
+        (False, "http://localhost:4000/?source=http://localhost:4000&name=my+agent"),
+        (True, "http://localhost:4000"),
+    ],
+)
+def test_server_uses_its_port_and_warns_only_for_v2(start_server, capsys, legacy, url):
+    uvicorn_server, opened = start_server(port=4000, legacy=legacy)
+
+    assert opened == url
+    assert uvicorn_server.call_args.args[0].port == 4000
+    uvicorn_server.return_value.run.assert_called_once_with(sockets=None)
     out = capsys.readouterr().out
     assert "running at http://localhost:4000" in out
+    assert "Serving files from" in out
     assert ("Use `railtracks viz --legacy`" in out) is not legacy
+
+
+def test_server_joins_a_running_ui(start_server, capsys):
+    uvicorn_server, opened = start_server(port=4000, ui_port=3031, ui_running=True)
+
+    assert opened == (
+        "http://localhost:3031/?source=http://localhost:4000&name=my+agent"
+    )
+    uvicorn_server.return_value.run.assert_called_once_with(sockets=None)
+    out = capsys.readouterr().out
+    assert "UI: http://localhost:3031 (already running)" in out
+    assert "Serving files from" not in out
+
+
+@pytest.fixture
+def free_ports():
+    """Two different ports that nothing is using."""
+    with (
+        socket.create_server(("localhost", 0)) as first,
+        socket.create_server(("localhost", 0)) as second,
+    ):
+        return first.getsockname()[1], second.getsockname()[1]
+
+
+def test_server_listens_on_both_ports_when_no_ui_is_running(start_server, free_ports):
+    port, ui_port = free_ports
+    uvicorn_server, _ = start_server(port=port, ui_port=ui_port)
+
+    sockets = uvicorn_server.return_value.run.call_args.kwargs["sockets"]
+    try:
+        assert {sock.getsockname()[1] for sock in sockets} == {port, ui_port}
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
+def test_server_exits_when_a_port_is_taken_before_it_listens(free_ports, capsys):
+    port, ui_port = free_ports
+    with socket.create_server(("localhost", port)):
+        with pytest.raises(SystemExit) as exc:
+            RailtracksServer(port=port, ui_port=ui_port)._open_sockets()
+    assert exc.value.code == 1
+    assert "Could not listen on ports" in capsys.readouterr().out
+
+
+def test_data_port_redirects_to_the_ui(monkeypatch, tmp_path):
+    ui = tmp_path / ".railtracks" / "beta-ui"
+    ui.mkdir(parents=True)
+    (ui / "index.html").write_text("the UI")
+    monkeypatch.setenv("RAILTRACKS_HOME", str(tmp_path))
+    monkeypatch.setattr("railtracks.cli.viz_server._UI_PORT", 3031)
+
+    assert TestClient(app, base_url="http://localhost:3031").get("/").text == "the UI"
+
+    data = TestClient(app, base_url="http://localhost:4000", follow_redirects=False)
+    # The port comes from the connection, so a `Host` header can't change it.
+    response = data.get("/", headers={"Host": "localhost:3031"})
+    assert response.status_code == 307
+    assert response.headers["location"] == (
+        f"http://localhost:3031/?source=http://localhost:4000&name={tmp_path.name}"
+    )
+    assert data.get("/index.html").status_code == 404
+    assert data.get("/openapi.json").status_code == 200
 
 
 class TestMainDispatch(unittest.TestCase):
