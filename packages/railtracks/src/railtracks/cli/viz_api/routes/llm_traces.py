@@ -116,7 +116,8 @@ async def get_llm_trace_stats(
         failed_calls=int(stats.get("failed_calls") or 0),
         input_tokens=int(stats.get("input_tokens") or 0),
         output_tokens=int(stats.get("output_tokens") or 0),
-        total_cost=float(stats.get("total_cost") or 0.0),
+        total_cost=stats.get("total_cost", 0.0),
+        unpriced_calls=int(stats.get("unpriced_calls") or 0),
         avg_latency_seconds=float(avg_latency) if avg_latency is not None else None,
         max_latency_seconds=float(max_latency) if max_latency is not None else None,
     )

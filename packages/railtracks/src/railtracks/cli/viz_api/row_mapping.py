@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from .models import (
+    AttemptStatus,
     Guardrail,
     LLMContent,
     LLMTrace,
@@ -19,6 +20,8 @@ from .models import (
     MiddlewareKind,
     MiddlewareOutcome,
     MiddlewareSummary,
+    NodeAttempt,
+    NodeError,
     NodeStatus,
     SessionMiddleware,
     SessionStatus,
@@ -87,6 +90,7 @@ def _row_to_summary(
         total_cost=float(row["total_cost"]) if row["total_cost"] is not None else None,
         input_tokens=int(row["input_tokens"] or 0),
         output_tokens=int(row["output_tokens"] or 0),
+        unpriced_calls=int(row["unpriced_calls"] or 0),
         node_count=int(row["node_count"] or 0),
         middleware=middleware or [],
     )
@@ -162,6 +166,20 @@ def _node_status(row: dict[str, Any]) -> NodeStatus:
     return NodeStatus.RUNNING
 
 
+def _row_to_attempt(row: dict[str, Any]) -> NodeAttempt:
+    status = AttemptStatus(row["status"])
+    return NodeAttempt(
+        started_at=row["started_at"],
+        ended_at=row["ended_at"],
+        status=status,
+        error=(
+            NodeError(name=row["name"] or "Exception", message=row["message"] or "")
+            if status is AttemptStatus.FAILURE
+            else None
+        ),
+    )
+
+
 def _latency(row: dict[str, Any]) -> float | None:
     """``node.destruction.duration_seconds`` when the writer populated it,
     otherwise ``ended_at - started_at`` from the invocation/destruction stamps."""
@@ -172,6 +190,17 @@ def _latency(row: dict[str, Any]) -> float | None:
     if started is not None and ended is not None:
         return max(0.0, float(ended) - float(started))
     return None
+
+
+def _is_entry_point(row: dict[str, Any]) -> bool:
+    """Whether this is the session's entry point: the node called from outside any node.
+
+    A null parent counts only once an invocation or destruction recorded it: a
+    child seen mid-run with nothing but its ``node.creation`` has a null parent
+    too, but no caller recorded yet.
+    """
+    recorded = row["started_at"] is not None or row["ended_at"] is not None
+    return recorded and row["parent_node_id"] is None
 
 
 def _build_tree(
@@ -211,7 +240,9 @@ def _build_tree(
                 node_type=row["node_type"],
                 latency_seconds=_latency(row) or 0.0,
                 failed=bool(row["failed"]),
+                attempt_count=row["attempt_count"],
                 is_decision=nid in decision_node_ids,
+                is_entry_point=_is_entry_point(row),
                 guardrails=[Guardrail(**g) for g in guardrails_by_node.get(nid, [])],
                 children=[built[c] for c in children_of.get(nid, []) if c in built],
             )

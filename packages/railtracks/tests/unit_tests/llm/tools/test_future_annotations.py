@@ -117,8 +117,9 @@ def test_manifest_skips_annotation_resolution_warning():
 
 
 def test_unresolvable_annotation_still_warns_without_manifest():
+    node = rt.function_node(lookup)
     with pytest.warns(UserWarning, match="Could not resolve type annotations"):
-        rt.function_node(lookup)
+        node.node_type.tool_info()
 
 
 def test_manifest_mismatch_against_resolved_type_still_raises():

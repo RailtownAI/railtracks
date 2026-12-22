@@ -163,7 +163,7 @@ async def main():
         print(chunk, end="", flush=True)  # str chunks
     final = stream.result  # the complete response; read final.text
 ```
-`await rt.astream(...)` without the loop returns just the final response.
+`await rt.astream(...)` without the loop returns just the final response. A model asked for audio or image output also yields `rt.llm.MediaChunk`s (`.data`, `.mime_type`, `.modality`) between the `str` chunks; an audio transcript streams as `str`; check `isinstance(chunk, str)` before printing.
 
 ### Agent Used as a Tool by Another Agent (Multi-Agent Orchestration)
 
@@ -227,9 +227,9 @@ Every run is recorded to `.railtracks/` automatically, no code needed. To inspec
 ```bash
 pip install 'railtracks[visual]'
 railtracks init
-railtracks viz --beta
+railtracks viz
 ```
-`railtracks viz --beta` downloads the beta UI on first use and serves it at http://localhost:3031. It blocks, so don't start it from inside the agent script.
+`railtracks viz` serves the UI at http://localhost:3031; add `--port N` if that port is taken. It blocks, so don't start it from inside the agent script.
 
 ---
 

@@ -3,7 +3,7 @@
 Sub-routers live in per-resource modules (``sessions``, ``llm_traces``,
 ``events``, ``middleware``); this package composes them under the shared
 ``/api/v2`` prefix. The v1 file-based endpoints in ``viz_server.py`` keep
-their bare ``/api/`` paths because the released visualizer build calls them
+their bare ``/api/`` paths because the legacy visualizer build calls them
 and cannot be changed.
 """
 
