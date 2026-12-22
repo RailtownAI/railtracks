@@ -1,6 +1,6 @@
 # viz_api
 
-The HTTP API behind `railtracks viz --beta`, served under `/api/v2` and wired up in `../viz_server.py`. The visualizer UI is built in a separate repo and renders what this package serves. This package owns the contract: `models.py` is the source of truth, and the visualizer's types follow it, never the other way round.
+The HTTP API behind `railtracks viz`, served under `/api/v2` and wired up in `../viz_server.py`. The visualizer UI is built in a separate repo and renders what this package serves. This package owns the contract: `models.py` is the source of truth, and the visualizer's types follow it, never the other way round.
 
 `queries/` and `routes/` hold one module per area. SQL that several areas share lives in `queries/_common.py`; a CTE only one area uses stays in that area's module.
 
