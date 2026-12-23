@@ -5,6 +5,9 @@ This module contains tests for the JSON output_schema parsing utilities in the
 railtracks.llm.tools.schema_parser module.
 """
 
+import json
+
+import pytest
 from railtracks.llm.tools import (
     ArrayParameter,
     ObjectParameter,
@@ -12,6 +15,8 @@ from railtracks.llm.tools import (
     RefParameter,
 )
 from railtracks.llm.tools.schema_parser import (
+    MAX_REF_DEPTH,
+    inline_local_refs,
     parse_json_schema_to_parameter,
     parse_model_properties,
 )
@@ -457,3 +462,111 @@ def test_parse_json_schema_to_parameter_nullable_string():
     schema = param.to_json_schema()
 
     assert schema == {"anyOf": [{"type": "string"}, {"type": "null"}]}
+
+
+class TestInlineLocalRefs:
+    """Tests for inline_local_refs, which copies ``$defs`` entries into the properties."""
+
+    ITEM = {
+        "type": "object",
+        "description": "An item.",
+        "properties": {"sku": {"type": "string"}},
+    }
+
+    def test_reference_is_replaced_by_its_definition(self):
+        schema = {
+            "$defs": {"Item": self.ITEM},
+            "properties": {"item": {"$ref": "#/$defs/Item"}},
+        }
+        assert inline_local_refs(schema)["properties"]["item"] == self.ITEM
+
+    def test_keys_next_to_the_ref_override_the_definition(self):
+        schema = {
+            "$defs": {"Item": self.ITEM},
+            "properties": {
+                "gift": {"$ref": "#/$defs/Item", "description": "The gift."}
+            },
+        }
+        gift = inline_local_refs(schema)["properties"]["gift"]
+        assert gift["description"] == "The gift."
+        assert gift["properties"] == self.ITEM["properties"]
+
+    def test_self_reference_keeps_its_ref(self):
+        tree = {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "children": {"type": "array", "items": {"$ref": "#/$defs/Tree"}},
+            },
+        }
+        schema = {
+            "$defs": {"Tree": tree},
+            "properties": {"tree": {"$ref": "#/$defs/Tree"}},
+        }
+        out = inline_local_refs(schema)["properties"]["tree"]
+        assert out["properties"]["name"] == {"type": "string"}
+        assert out["properties"]["children"]["items"] == {"$ref": "#/$defs/Tree"}
+
+    def test_all_of_is_left_as_it_is(self):
+        wrapped = {"allOf": [{"$ref": "#/$defs/Item"}], "description": "The gift."}
+        schema = {"$defs": {"Item": self.ITEM}, "properties": {"gift": wrapped}}
+        assert inline_local_refs(schema)["properties"]["gift"] == wrapped
+
+    def test_defs_are_returned_unchanged(self):
+        schema = {
+            "$defs": {
+                "Item": self.ITEM,
+                "Order": {"properties": {"item": {"$ref": "#/$defs/Item"}}},
+            },
+            "properties": {"order": {"$ref": "#/$defs/Order"}},
+        }
+        assert inline_local_refs(schema)["$defs"] == schema["$defs"]
+
+    @pytest.mark.parametrize("defs", [None, [], "Item", 3, {"Item": None}])
+    def test_malformed_defs_leave_the_ref_in_place(self, defs):
+        schema = {"$defs": defs, "properties": {"item": {"$ref": "#/$defs/Item"}}}
+        out = inline_local_refs(schema)
+        assert out["properties"]["item"] == {"$ref": "#/$defs/Item"}
+
+    def test_shared_definitions_stay_bounded(self):
+        # 17 definitions where each one refers to the next twice: 2**17 copies
+        # without a bound.
+        depth = 17
+        defs = {
+            f"D{i}": {
+                "type": "object",
+                "title": f"D{i}",
+                "properties": {
+                    "a": {"$ref": f"#/$defs/D{i + 1}"},
+                    "b": {"$ref": f"#/$defs/D{i + 1}"},
+                },
+            }
+            for i in range(depth)
+        }
+        defs[f"D{depth}"] = {"type": "string"}
+        schema = {"$defs": defs, "properties": {"root": {"$ref": "#/$defs/D0"}}}
+        out = inline_local_refs(schema)
+        assert len(json.dumps(out["properties"])) < 100_000
+        assert out["properties"]["root"]["properties"]["a"]["title"] == "D1"
+
+    def test_deep_chain_gets_a_stand_in_past_the_depth_limit(self):
+        n = MAX_REF_DEPTH + 3
+        defs = {
+            f"L{i}": {
+                "type": "object",
+                "title": f"L{i}",
+                "description": f"Level {i}.",
+                "properties": {"next": {"$ref": f"#/$defs/L{i + 1}"}},
+            }
+            for i in range(n)
+        }
+        defs[f"L{n}"] = {"type": "string"}
+        schema = {"$defs": defs, "properties": {"root": {"$ref": "#/$defs/L0"}}}
+        node = inline_local_refs(schema)["properties"]["root"]
+        for _ in range(MAX_REF_DEPTH):
+            node = node["properties"]["next"]
+        assert node == {
+            "type": "object",
+            "title": f"L{MAX_REF_DEPTH}",
+            "description": f"Level {MAX_REF_DEPTH}.",
+        }

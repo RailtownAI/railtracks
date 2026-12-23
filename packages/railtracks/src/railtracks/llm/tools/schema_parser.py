@@ -6,6 +6,67 @@ from .parameters import (
     UnionParameter,
 )
 
+_DEFS_PREFIX = "#/$defs/"
+
+# Every reference gets its own copy of the definition it names, so a definition
+# shared by several properties a few levels down multiplies. These bound the
+# copies. Past either limit a reference becomes a short stand-in for its
+# definition (type, title, description, enum and format, without the nested
+# schema), so the schema sent with each LLM call stays small.
+MAX_REF_DEPTH = 8
+MAX_INLINED_REFS = 200
+_STAND_IN_KEYS = ("type", "title", "description", "enum", "format")
+
+
+def _stand_in(definition: dict) -> dict:
+    stand_in = {k: definition[k] for k in _STAND_IN_KEYS if k in definition}
+    stand_in.setdefault("type", "object")
+    return stand_in
+
+
+def inline_local_refs(schema: dict) -> dict:
+    """Return a copy of ``schema`` with each ``#/$defs/<name>`` reference replaced
+    by the definition it points to (keys next to the ``$ref`` win).
+
+    The parsers below read one property's schema at a time, away from the
+    ``$defs`` of the full schema, so a ``$ref`` left inside a property cannot be
+    resolved by them or by the model that receives the tool schema. A definition
+    that refers to itself keeps its ``$ref``, and ``allOf`` lists are left as they
+    are for the ``allOf`` handlers. ``$defs`` itself is returned unchanged, and a
+    ``$defs`` that is not a dict (or an entry that is not a dict) is ignored, so
+    those references stay as they are. References nested deeper than
+    ``MAX_REF_DEPTH``, or met after ``MAX_INLINED_REFS`` copies have been made,
+    get a short stand-in instead of a full copy.
+    """
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        defs = {}
+    remaining = [MAX_INLINED_REFS]
+
+    def resolve(node, stack: frozenset):
+        if isinstance(node, list):
+            return [resolve(item, stack) for item in node]
+        if not isinstance(node, dict):
+            return node
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith(_DEFS_PREFIX):
+            name = ref[len(_DEFS_PREFIX) :]
+            definition = defs.get(name)
+            if isinstance(definition, dict) and name not in stack:
+                if len(stack) < MAX_REF_DEPTH and remaining[0] > 0:
+                    remaining[0] -= 1
+                    inlined = resolve(definition, stack | {name})
+                else:
+                    inlined = _stand_in(definition)
+                rest = {k: v for k, v in node.items() if k != "$ref"}
+                return {**inlined, **resolve(rest, stack)}
+        return {k: v if k == "allOf" else resolve(v, stack) for k, v in node.items()}
+
+    return {
+        k: v if k in ("$defs", "allOf") else resolve(v, frozenset())
+        for k, v in schema.items()
+    }
+
 
 def _extract_param_type(prop_schema: dict) -> str | list:
     param_type = prop_schema.get("type", None)
@@ -282,6 +343,7 @@ def parse_model_properties(schema: dict) -> list[Parameter]:
     Given a JSON schema (usually from BaseModel.model_json_schema()),
     returns a set of Parameter objects representing the top-level properties.
     """
+    schema = inline_local_refs(schema)
     required_fields = schema.get("required", [])
     nested_models = _parse_model_defs(schema.get("$defs", {}))
     return _parse_main_properties(
