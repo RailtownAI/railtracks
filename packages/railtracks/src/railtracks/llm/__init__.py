@@ -32,6 +32,7 @@ from .models import (
     OpenAILLM,
     PortKeyLLM,
 )
+from .models._litellm_wrapper import estimate_tokens
 from .models._model_exception_base import (
     AttachmentNotSupportedError,
     FunctionCallingNotSupportedError,
@@ -101,4 +102,5 @@ __all__ = [
     "Response",
     "MediaChunk",
     "StreamItem",
+    "estimate_tokens",
 ]
