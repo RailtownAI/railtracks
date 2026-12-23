@@ -1,7 +1,12 @@
 import inspect
+import types
+from enum import Enum
 from typing import Any, Callable, Dict, List, Tuple, Type, Union, get_args, get_origin
 
 from pydantic import BaseModel
+
+from .tools._annotations import contains_enum
+from .tools.typing_utils import resolve_type_hints
 
 
 class TypeMapper:
@@ -20,6 +25,9 @@ class TypeMapper:
                 "Cannot convert kwargs for builtin functions. "
                 "Please use a custom function."
             )
+        self._resolved_types = resolve_type_hints(
+            function, self.sig, warn_on_error=False
+        )
 
     def convert_kwargs_to_appropriate_types(self, **kwargs) -> Dict[str, Any]:
         """Convert kwargs to appropriate types based on function signature.
@@ -49,8 +57,12 @@ class TypeMapper:
         for param_name, param in named_params.items():
             # If the parameter is in kwargs, convert it
             if param_name in kwargs:
+                annotation = param.annotation
+                resolved = self._resolved_types.get(param_name)
+                if isinstance(annotation, str) and contains_enum(resolved):
+                    annotation = resolved
                 converted_kwargs[param_name] = self._convert_value(
-                    kwargs[param_name], param.annotation, param_name
+                    kwargs[param_name], annotation, param_name
                 )
 
         # Forward anything else unconverted when the function accepts **kwargs
@@ -88,6 +100,9 @@ class TypeMapper:
         origin = get_origin(target_type)
         args = get_args(target_type)
 
+        if origin in (Union, types.UnionType):
+            return cls._convert_enum_union(value, args)
+
         # Handle dictionary types - raise UnsupportedParameterException
         if origin in (dict, Dict):
             param_type = str(target_type)
@@ -106,6 +121,17 @@ class TypeMapper:
             return value
 
         # If conversion fails or isn't applicable, return the original value
+        return value
+
+    @staticmethod
+    def _convert_enum_union(value: Any, args: tuple) -> Any:
+        """Convert an enum union member when its value matches."""
+        for arg in args:
+            if inspect.isclass(arg) and issubclass(arg, Enum):
+                try:
+                    return arg(value)
+                except (ValueError, TypeError):
+                    continue
         return value
 
     @classmethod

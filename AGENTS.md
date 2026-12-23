@@ -21,7 +21,7 @@ Full documentation is at https://docs.railtracks.org/ and is reachable without a
 
 ## Setup
 
-Python 3.11+ (`requires-python = ">=3.11"`, CI runs 3.11) and [`uv`](https://docs.astral.sh/uv/).
+Python 3.11.5+ for working on this repo (root `pyproject.toml` requires `>=3.11.5` for dev tooling; the published package keeps `requires-python = ">=3.11"`, CI runs 3.11) and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync --group dev
@@ -95,7 +95,7 @@ The CLI ships inside the SDK at `packages/railtracks/src/railtracks/cli/`:
 ```bash
 railtracks init          # create .railtracks/ and download the visualizer UI
 railtracks update        # update the visualizer UI
-railtracks viz --beta    # start the current visualizer server, blocking (requires railtracks[visual]); plain `viz` serves the legacy UI
+railtracks viz           # start the visualizer server on port 3031, blocking (requires railtracks[visual]); `--port N` moves the project's data to port N and shares the UI on 3031, `--legacy` serves the legacy (v1) UI on 3030
 railtracks add --list    # list the bundled coding-assistant skills
 railtracks add claude:agent-builder    # install a bundled skill for an assistant
 railtracks agents-md     # upsert the managed Railtracks block into AGENTS.md and import it from CLAUDE.md
@@ -132,7 +132,7 @@ For usage patterns (how to define tools/agents/flows, structured output, agent-a
 - `middleware/`: generic node-level `Middleware`/`wrap_node`/`post_node` (`after_node` deprecated shim), plus `Verdict`/`VerifierRejectedError`. The human-in-the-loop gate itself is in `prebuilt/`.
 - `pubsub/`: internal message bus (request creation/success/failure events).
 - `state/`: execution state/forest tracking, session info.
-- `context/`: `rt.context` get/put/update/delete (run-scoped context vars).
+- `context/`: `rt.context` get/put/update/delete/mutate (run-scoped context vars). Use `mutate` for read-modify-write.
 - `llm/`: model abstractions (`ModelBase`, provider clients: `AnthropicLLM`, `OpenAILLM`, `GeminiLLM`, `OpenAICompatibleProvider`, etc.), messages, tool schemas.
 - `decisions/`: decision models, the counterpart of `llm/`: questions (`Predicate`/`Choice`/`Score`), `DecisionSchema`, typed answers, `DecisionResponse`, the providers (`TypeSafeDecisions`, `OpenRouterDecisions`, `OpenAIDecisions`, all through `litellm.adecisions`) and their errors (`DecisionProviderError`, `SchemaDefinitionError`). It is self-contained: from the rest of railtracks it may import only `railtracks.llm.retries`, it never raises an `RTError`, and it records no events; `tests/unit_tests/decisions/test_layering.py` enforces this. Node concerns belong in `built_nodes/decisions/`.
 - `rt_mcp/`: MCP client/server integration (`connect_mcp`, `create_mcp_server`).

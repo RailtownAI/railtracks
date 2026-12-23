@@ -1,6 +1,7 @@
 import functools
 
 import pytest
+import railtracks as rt
 from railtracks import function_node
 from railtracks.built_nodes.llm.node import agent_node
 from railtracks.exceptions.errors import NodeCreationError
@@ -96,13 +97,42 @@ def test_agent_node_tool_nodes_resolves_rtfunctions(mock_llm, mock_function):
     assert node_cls.tool_nodes() == [rt_func.node_type]
 
 
-def test_agent_node_tool_nodes_returns_every_tool(mock_llm, mock_function):
-    # agent_node unpacks tool_nodes into a set, so order is not guaranteed here.
-    tools = [function_node(mock_function, name=f"tool_{i}") for i in range(5)]
-    node_cls = agent_node("Agent", tool_nodes=tools, llm=mock_llm)
-    assert sorted(t.tool_info().name for t in node_cls.tool_nodes()) == [
-        f"tool_{i}" for i in range(5)
-    ]
+def test_agent_node_tool_nodes_keeps_the_given_order(mock_llm, mock_function):
+    names = [f"tool_{i}" for i in range(12)]
+
+    # New tools on every build, as in an app that builds its agent per request.
+    # They are all kept alive so that each build gets different classes.
+    builds = [[function_node(mock_function, name=n) for n in names] for _ in range(5)]
+
+    for tools in builds:
+        node_cls = agent_node("Agent", tool_nodes=tools, llm=mock_llm)
+        assert [t.tool_info().name for t in node_cls.tool_nodes()] == names
+
+
+def test_agent_node_repeated_tool_keeps_its_first_position(mock_llm, mock_function):
+    a, b, c = (function_node(mock_function, name=n) for n in ("a", "b", "c"))
+    node_cls = agent_node("Agent", tool_nodes=[c, a, c, b, a], llm=mock_llm)
+    assert [t.tool_info().name for t in node_cls.tool_nodes()] == ["c", "a", "b"]
+
+
+async def test_agent_node_sends_tools_to_the_model_in_the_given_order(mock_function):
+    names = [f"tool_{i}" for i in range(12)]
+    sent: list[list[str]] = []
+
+    @rt.wrap_llm
+    async def record_tools(call, messages, schema, tools):
+        sent.append([t.name for t in tools])
+        return await call(messages, schema, tools)
+
+    agent = agent_node(
+        "Agent",
+        tool_nodes=[function_node(mock_function, name=n) for n in names],
+        llm=rt.llm.EchoLLM(),
+        model_middleware=[record_tools],
+    )
+    await rt.Flow("tool-order", agent).ainvoke("go")
+
+    assert sent == [names]
 
 
 def test_agent_node_tool_nodes_dedupes_repeated_entries(mock_tool_node, mock_llm):
@@ -174,10 +204,7 @@ def test_agent_node_same_function_under_different_names_both_kept(
     )
 
     # Distinct names are separately addressable, so both survive.
-    assert sorted(t.tool_info().name for t in node_cls.tool_nodes()) == [
-        "first",
-        "second",
-    ]
+    assert [t.tool_info().name for t in node_cls.tool_nodes()] == ["first", "second"]
 
 
 def test_agent_node_distinct_tool_names_are_accepted(mock_llm, mock_function):
@@ -186,10 +213,7 @@ def test_agent_node_distinct_tool_names_are_accepted(mock_llm, mock_function):
 
     node_cls = agent_node("Agent", tool_nodes=[square, cube], llm=mock_llm)
 
-    assert sorted(t.tool_info().name for t in node_cls.tool_nodes()) == [
-        "cube",
-        "square",
-    ]
+    assert [t.tool_info().name for t in node_cls.tool_nodes()] == ["square", "cube"]
 
 
 def test_agent_node_duplicate_name_against_sub_agent_raises(

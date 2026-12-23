@@ -1,8 +1,17 @@
-from typing import Literal, TypeVar
+from dataclasses import dataclass, field
+from typing import Literal, TypeAlias, TypeVar, Union
 
-from railtracks.llm.content import Content
+from pydantic import BaseModel
 
-from .message import Message, Role
+from .message import (
+    Attachment,
+    Content,
+    Message,
+    Modality,
+    Role,
+    _modality_for_mime,
+    _validate_mime_type,
+)
 
 # litellm `finish_reason` values (normalized to OpenAI's) meaning the model stopped before
 # finishing its reply, mapped to the cause named in logs and errors.
@@ -73,6 +82,36 @@ class MessageInfo:
 _T = TypeVar("_T", bound=Content)
 
 
+@dataclass(frozen=True)
+class MediaChunk:
+    """A piece of media a model streams, yielded between the text chunks.
+
+    Audio arrives as many chunks, to be played or saved in order, and its transcript streams
+    as ordinary `str` chunks. An image arrives whole, in one chunk. The final `Response`
+    holds the same media, assembled into attachments.
+
+    Attributes:
+        data: The bytes this chunk adds.
+        mime_type: The MIME type, a bare `type/subtype`, stored lowercased. Streamed OpenAI audio is `"audio/pcm"`: headerless
+            16-bit little-endian mono PCM at 24 kHz.
+    """
+
+    data: bytes = field(repr=False)
+    mime_type: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mime_type, str):
+            raise TypeError(
+                f"mime_type must be a str, got {type(self.mime_type).__name__}."
+            )
+        object.__setattr__(self, "mime_type", _validate_mime_type(self.mime_type))
+
+    @property
+    def modality(self) -> Modality:
+        """What the chunk holds, from its MIME type, as for an `Attachment`."""
+        return _modality_for_mime(self.mime_type)
+
+
 class Response:
     """
     A simple object that represents a response from a model. It includes specific detail about the returned message
@@ -129,25 +168,30 @@ class Response:
     @property
     def text(self) -> str:
         """
-        The plain-text content of the response message.
+        The text of the response message.
 
-        This is a typed convenience accessor for the common case where the model returned
-        text (e.g. the final `Response` of `astream_chat`).
+        Text parts are joined with newlines. For a tool-calling turn this is the text the
+        model spoke alongside its calls, which may be empty.
 
         Returns:
-            str: The message's text content.
+            str: The message's text.
 
         Raises:
-            TypeError: If the message content is not a string (e.g. tool calls or a
-                structured/pydantic output). Access `message.content` directly for those.
+            TypeError: If the message holds structured (pydantic) output. Access
+                `message.content` directly for that.
         """
         content = self._message.content
-        if not isinstance(content, str):
+        if isinstance(content, BaseModel):
             raise TypeError(
-                f"Response content is not text; it is {type(content).__name__}. "
-                "Access `response.message.content` directly for non-text content."
+                f"Response content is structured output ({type(content).__name__}), "
+                "not text. Access `response.message.content` directly."
             )
-        return content
+        return self._message.text
+
+    @property
+    def attachments(self) -> list[Attachment]:
+        """The attachments in the response message, in order."""
+        return self._message.attachments
 
     @property
     def reasoning(self) -> str | None:
@@ -177,3 +221,7 @@ class Response:
     def encode(self):
         # TODO: implement a more expansive serialization of the message info and message content, if needed
         return {"message": self._message}
+
+
+StreamItem: TypeAlias = Union[str, MediaChunk, Response]
+"""An item a model stream yields: text and media chunks, then one final `Response`."""

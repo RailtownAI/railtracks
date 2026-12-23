@@ -12,7 +12,7 @@ class RTJSONEncoder(json.JSONEncoder):
         if isinstance(o, Encodable):
             return o.encode()
         if isinstance(o, BaseModel):
-            return o.model_dump(mode="json")
+            return o.model_dump(mode="json", fallback=self.default)
         try:
             return super().default(o)
         except TypeError:

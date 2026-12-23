@@ -18,7 +18,8 @@ from railtracks.validation.node_creation.validation import (
     _check_no_combined_tools_and_schema,
 )
 
-from .node_builder import LLMNodeBuilder, UserInput
+from .llm_helpers import UserInput
+from .node_builder import LLMNodeBuilder
 
 _TBaseModel = TypeVar("_TBaseModel", bound=BaseModel)
 _R = TypeVar("_R", bound=StructuredResponse | StringResponse)
@@ -37,22 +38,23 @@ def _user_input_shape(user_input: UserInput) -> object:
 
 def _unpack_tool_nodes(
     tool_nodes: Iterable[Type[Node] | RTFunction] | None,
-) -> set[Type[Node]] | None:
+) -> list[Type[Node]] | None:
+    """Resolve tools to node types in the order given, keeping the first of any repeat."""
     if tool_nodes is None:
         return None
-    unpacked: set[Type[Node]] = set()
+    unpacked: dict[Type[Node], None] = {}
     for node in tool_nodes:
         if isinstance(node, RTFunction):
-            unpacked.add(extract_node_from_function(node))
+            unpacked[extract_node_from_function(node)] = None
         else:
             assert issubclass(node, Node), f"Expected {node} to be a subclass of Node"
-            unpacked.add(node)
-    return unpacked
+            unpacked[node] = None
+    return list(unpacked)
 
 
 def _build_dynamic_agent(
     *,
-    unpacked_tool_nodes: set[Type[Node]] | None,
+    unpacked_tool_nodes: list[Type[Node]] | None,
     output_schema: Type[_TBaseModel] | None,
     name: str | None,
     llm: ModelSource,
@@ -157,6 +159,8 @@ def agent_node(
     Args:
         name (str | None): The name of the agent. If none the default will be used.
         tool_nodes (Iterable[Type[Node] | RTFunction] | None): If your agent has access to tools, what does it have access to?
+            Tools are sent to the model in the order given, and a repeated tool is sent once. Pass a list or tuple
+            rather than a set: provider prompt caching needs the same order on every request.
             Cannot be combined with output_schema -- see below.
         output_schema (Type[_TBaseModel] | None): If your agent should return a structured output, what is the output_schema?
             Cannot be combined with tool_nodes: providing both raises NodeCreationError, since the model does not

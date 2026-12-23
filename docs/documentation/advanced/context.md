@@ -14,6 +14,9 @@ You can use the context with the following main functions:
 * `rt.context.put(key, value)` - Stores a value in the context
 * `rt.context.update(dict)` - Updates multiple values in the context at once
 * `rt.context.delete(key)` - Removes a value from the context
+* `rt.context.mutate(key, fn, default=...)` - Atomically reads, updates, and stores a value
+
+Use `put` to set a value. Use `mutate` when the new value depends on the current one.
 
 ## Quick Start
 
@@ -54,7 +57,7 @@ Each `rt.context` call your code makes is recorded in the run's event stream. Ev
 | --- | --- |
 | `context.creation` | everything the run starts with, plus the `level` it was recorded at |
 | `context.get` | the key read, and the value it returned (the default, on a miss) |
-| `context.put` | the key and value set |
+| `context.put` | the key and value set (also emitted by `rt.context.mutate`) |
 | `context.update` | the keys and values passed in |
 | `context.delete` | the key removed; `values` is `null` |
 | `context.completion` | everything the run ends with, plus the `level` |
@@ -83,6 +86,25 @@ Use `1` when your context holds large values or data you'd rather not have in th
 ```bash
 export RAILTRACKS_CONTEXT_EVENTS=1
 ```
+
+## Concurrency
+
+All `rt.context` operations (`get`, `put`, `update`, `delete`, `keys`, and `mutate`) and `FlowConnection.context` methods are thread-safe across parallel sync tools and concurrent external readers.
+
+For read-modify-write updates such as incrementing a counter or appending to a collection, use `rt.context.mutate(key, fn, default=...)` instead of `put(key, get(key) + 1)`. The callback runs while the context lock is held, so keep it short, synchronous, and free of blocking calls.
+
+`mutate` stores whatever the callback returns, so return the new value rather than changing a container in place. The context lock does not cover changes made to a retrieved object outside `rt.context`, and an in-place method such as `list.append` returns `None`:
+
+```python
+rt.context.mutate("results", lambda xs: xs.append(item))  # stores None
+rt.context.mutate("results", lambda xs: [*xs, item])  # stores the new list
+```
+
+For multi-key consistency, group related writes in a single `rt.context.update({...})` call and read a consistent point-in-time snapshot from a `FlowConnection` with `dict(conn.context.items())`. `rt.context.keys()` returns a snapshot view that is safe to iterate while other threads add or delete keys.
+
+Events are recorded after the store is updated, so when several threads write the same key, the order of their `context.put` events may differ from the order of the writes. `context.completion` always holds the final value.
+
+If async nodes need mutual exclusion across an `await`, use [`rt.prebuilt.middleware.Lock`](../agent_design/middleware/prebuilt/list/lock.md) or an `asyncio.Lock`.
 
 ## Benefits of Using Context
 
