@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from railtracks.built_nodes._types import ModelSource
 from railtracks.built_nodes.llm.middleware.wrap_llm import wrap_llm
-from railtracks.context.central import get_stream_queue
+from railtracks.context.central import claim_llm_registration, get_stream_queue
 from railtracks.events.llm import (
     LLMCreationEvent,
     LLMFailureEvent,
@@ -188,13 +188,15 @@ class ModelInvoker:
     ) -> Response:
         model = self._get_model()
 
-        await emit(
-            LLMCreationEvent(
-                llm_id=model.id,
-                model_name=model.model_name(),
-                model_provider=model.model_provider(),
+        # invoke runs once per round trip, so announce once per session, not every call
+        if claim_llm_registration(model.id):
+            await emit(
+                LLMCreationEvent(
+                    llm_id=model.id,
+                    model_name=model.model_name(),
+                    model_provider=model.model_provider(),
+                )
             )
-        )
 
         async def _core_llm_call(
             messages: MessageHistory,

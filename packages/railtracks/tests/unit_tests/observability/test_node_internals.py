@@ -151,6 +151,28 @@ async def test_llm_failure_becomes_an_entry_with_a_null_output():
     assert entry["model_provider"] == "Anthropic"
 
 
+async def test_one_llm_creation_identifies_calls_from_every_node():
+    """A model announces itself once per session, however many nodes call it."""
+    other = "node-other-agent"
+    collector = _collect(
+        _llm_creation(),
+        _llm_response(AGENT),
+        _event(
+            "llm.failure",
+            spatial_parent_node_id=other,
+            parent_llm_invoke_id="llm-invoke-2",
+            parent_llm_type_id=LLM_TYPE,
+            message_input=["in"],
+            exception_name="RuntimeError",
+            exception_message="boom",
+        ),
+    )
+
+    entry = collector.internals_for(SESSION)[other]["llm_details"][0]
+    assert entry["model_name"] == "claude-sonnet-4-6"
+    assert entry["model_provider"] == "Anthropic"
+
+
 async def test_guard_traces_attach_to_the_node_that_made_the_call():
     """Guard events name an LLM invocation, not a node; the join goes through it."""
     collector = _collect(
