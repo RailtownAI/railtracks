@@ -676,9 +676,10 @@ class StreamEvent(BaseModel):
     This is the event log's grain, and it is deliberately *not* the LLM trace's.
     A :class:`LLMTrace` row is one LLM round trip — a projection that unions
     ``llm.response`` with ``llm.failure`` and joins three other event types onto
-    it. One round trip is two or more events here (``llm.creation``,
-    ``llm.invocation``, then the response or failure), so the two endpoints
-    answer different questions and neither is the other under a filter.
+    it. One round trip is two or more events here (``llm.invocation``, then the
+    response or failure), plus one ``llm.creation`` per model in each session, so
+    the two endpoints answer different questions and neither is the other under a
+    filter.
 
     ``payload`` is the event's own body, untouched: the shape differs per event
     type, so typing it would mean a discriminated union covering every event the

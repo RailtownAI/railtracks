@@ -52,6 +52,7 @@ class SessionContext:
         session_name: str | None = None,
         stream_queue: asyncio.Queue[Any] | None = None,
         registered_middleware: set[str] | None = None,
+        registered_llms: set[str] | None = None,
     ):
         self._scope: ScopeLink[ScopeEntry] | None = scope
         self._publisher: Publisher[RequestCompletionMessage] | None = publisher
@@ -65,6 +66,9 @@ class SessionContext:
         self._registered_middleware: set[str] = (
             registered_middleware if registered_middleware is not None else set()
         )
+        self._registered_llms: set[str] = (
+            registered_llms if registered_llms is not None else set()
+        )
 
     @property
     def registered_middleware(self) -> set[str]:
@@ -74,6 +78,14 @@ class SessionContext:
         as long as the session does.
         """
         return self._registered_middleware
+
+    @property
+    def registered_llms(self) -> set[str]:
+        """Ids of the models that have emitted a creation event in this session.
+
+        Shared between frames the same way as `registered_middleware`.
+        """
+        return self._registered_llms
 
     @property
     def executor_config(self) -> ExecutorConfig:
@@ -184,6 +196,7 @@ class SessionContext:
             session_name=self._session_name,
             stream_queue=self._stream_queue,
             registered_middleware=self._registered_middleware,
+            registered_llms=self._registered_llms,
         )
 
     @property

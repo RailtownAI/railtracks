@@ -61,7 +61,7 @@ class _Run:
     show_content: bool
     # shared across runs: keyed by type id, which a middleware keeps in every run
     middleware_names: dict[str, str]
-    # LLM id -> model name; a model announces itself before each call
+    # LLM id -> model name; a model announces itself before its first call
     models: dict[str, str] = field(default_factory=dict)
     # node id -> name, from its creation until the node is first seen
     names: dict[str, str] = field(default_factory=dict)

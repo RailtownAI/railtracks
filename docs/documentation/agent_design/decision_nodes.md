@@ -43,8 +43,9 @@ Every model answers any `DecisionSchema`, so switching providers is a one-line c
 | `TypeSafeDecisions` | TypeSafe's Jev models (`jev-latest`) | `TYPESAFE_API_KEY` | `TYPESAFE_API_BASE` |
 | `OpenRouterDecisions` | Decision models on OpenRouter (`typesafe/jev-1.13`) | `OPENROUTER_API_KEY` | `OPENROUTER_API_BASE` |
 | `OpenAIDecisions` | OpenAI's Decisions API (`gpt-6-luna`, public beta) | `OPENAI_API_KEY` | `OPENAI_BASE_URL`, then `OPENAI_API_BASE` |
+| `GeminiDecisions` | Google's Gemini Decisions API (`gemini-decision-1`) | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` | `GEMINI_API_BASE` |
 
-Each class also takes `api_key=` and `api_base=` to skip the environment, `timeout=` (seconds per request, default 30) and `retry_approach=`. With no `retry_approach` a model makes one attempt, as chat models do.
+Each class also takes `api_key=` and `api_base=` to skip the environment, `timeout=` (seconds per request, default 30) and `retry_approach=`. With no `retry_approach` a model makes one attempt, as chat models do. `GeminiDecisions` refuses a custom base URL, from `api_base=` or `GEMINI_API_BASE`, without an explicit `api_key=`, so the key from your environment is never sent to another host.
 
 ```python
 --8<-- "docs/scripts/documentation/decision_nodes.py:model_options"
