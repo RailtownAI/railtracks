@@ -25,10 +25,11 @@ class GeminiDecisions(DecisionModel):
         self, state: DecisionInput, schema: DecisionSchema
     ) -> LiteLLMDecisionResponse:
         """Refuse a ``GEMINI_API_BASE`` without an explicit ``api_key``, then call litellm."""
-        # litellm refuses only an api_base= argument without a key, not the env var
+        # litellm refuses only an api_base= argument without a key, not the env var;
+        # truthiness, as litellm treats "" as unset and falls back to the environment
         if (
-            self._api_key is None
-            and self._api_base is None
+            not self._api_key
+            and not self._api_base
             and os.environ.get("GEMINI_API_BASE")
         ):
             raise DecisionProviderError(
