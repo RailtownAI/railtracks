@@ -226,13 +226,19 @@ class TestGeminiDecisions:
         assert posted == []
 
     @pytest.mark.parametrize("key_env", ["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{}, {"api_key": ""}, {"api_base": ""}],
+        ids=["no_args", "empty_api_key", "empty_api_base"],
+    )
     async def test_env_api_base_without_api_key_is_refused_before_sending(
-        self, posted, monkeypatch, key_env
+        self, posted, monkeypatch, key_env, kwargs
     ):
-        # litellm checks only the api_base= argument, so it would send the env key
+        # litellm checks only the api_base= argument, so it would send the env key;
+        # it treats "" as unset, so empty strings must be refused too
         monkeypatch.setenv("GEMINI_API_BASE", "https://proxy.example")
         monkeypatch.setenv(key_env, "env-key")
-        model = GeminiDecisions("gemini-decision-1")
+        model = GeminiDecisions("gemini-decision-1", **kwargs)
         with pytest.raises(DecisionProviderError, match="GEMINI_API_BASE"):
             await model.aask("Help!", DecisionSchema(predicate=[IS_URGENT]))
         assert posted == []
