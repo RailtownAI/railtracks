@@ -29,10 +29,15 @@ def test_event_type_strings():
         NodeCreation(node_id="1", name="Agent", node_type="agent").event_type()
         == "node.creation"
     )
-    assert NodeInvocation(args=(), kwargs={}).event_type() == "node.invocation"
-    assert NodeResponse(response="r").event_type() == "node.response"
     assert (
-        NodeFailure(exception_name="boom", exception_message="boom").event_type()
+        NodeInvocation(invocation_id="i", args=(), kwargs={}).event_type()
+        == "node.invocation"
+    )
+    assert NodeResponse(invocation_id="i", response="r").event_type() == "node.response"
+    assert (
+        NodeFailure(
+            invocation_id="i", exception_name="boom", exception_message="boom"
+        ).event_type()
         == "node.failure"
     )
     assert (
@@ -53,7 +58,7 @@ def test_event_type_strings():
     ],
 )
 def test_node_failure_marks_exceptions_that_stop_the_run(error, fatal):
-    event = NodeFailure.from_exception(error)
+    event = NodeFailure.from_exception(error, invocation_id="i")
 
     assert event.fatal is fatal
     assert event.exception_name == type(error).__name__
@@ -126,7 +131,7 @@ def test_runtime_node_event_resolves_self_and_enclosing_node():
         (ScopeKind.NODE_BODY, "caller"),
         (ScopeKind.NODE, "1"),
     )
-    ev = NodeInvocation(args=(), kwargs={})
+    ev = NodeInvocation(invocation_id="i", args=(), kwargs={})
     ev.resolve_relationships(scope)
 
     assert ev.parent == NodeParent(node_id="1")

@@ -228,9 +228,9 @@ Every run is recorded to `.railtracks/` automatically, no code needed. To inspec
 ```bash
 pip install 'railtracks[visual]'
 railtracks init
-railtracks viz --beta
+railtracks viz
 ```
-`railtracks viz --beta` downloads the beta UI on first use and serves it at http://localhost:3031. It blocks, so don't start it from inside the agent script.
+`railtracks viz` serves the UI at http://localhost:3031. If it's already running for another project, `railtracks viz --port N` adds this project to the same UI, with its data on port N. It blocks, so don't start it from inside the agent script.
 
 ---
 

@@ -46,7 +46,9 @@ async def test_pipe_resolves_relationships_and_publishes_payload():
     with manager.enter_node("caller"):
         with manager.enter_node_body():
             with manager.enter_node("n1"):
-                events = await _emit(NodeInvocation(args=(1,), kwargs={"x": 2}))
+                events = await _emit(
+                    NodeInvocation(invocation_id="i", args=(1,), kwargs={"x": 2})
+                )
 
     assert len(events) == 1
     ev = events[0]
@@ -71,7 +73,7 @@ async def test_pipe_root_node_has_no_enclosing_node():
     manager = central.ContextVarScopeManager()
 
     with manager.enter_node("root"):
-        events = await _emit(NodeInvocation(args=(), kwargs={}))
+        events = await _emit(NodeInvocation(invocation_id="i", args=(), kwargs={}))
 
     p = events[0].payload
     assert p["parent_type"] == "node"

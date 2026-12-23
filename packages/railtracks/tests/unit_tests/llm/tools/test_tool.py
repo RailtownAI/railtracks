@@ -499,6 +499,26 @@ class TestToolInferredParameterTypes:
 
 
 class TestToolFromMCP:
+    def test_parameters_keep_the_schema_order(self):
+        names = [f"param_{i}" for i in range(12)]
+        mcp_tool = type(
+            "MCPTool",
+            (),
+            {
+                "name": "search",
+                "description": "Has many parameters.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {n: {"type": "string"} for n in names},
+                    "required": names[:3],
+                },
+            },
+        )()
+
+        tool = Tool.from_mcp(mcp_tool)
+
+        assert [p.name for p in tool.parameters] == names
+
     def test_invalid_parameter_schema_raises_creation_error(self):
         mcp_tool = type(
             "MCPTool",

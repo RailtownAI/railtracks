@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import uuid
 from typing import (
     Any,
     Callable,
@@ -150,17 +151,20 @@ class NodeBuilder(Generic[_P, _T]):
 
 @wrap_node
 async def _observe_middleware(call: Callable, *args, **kwargs):
-    invocation_event = NodeInvocation(args=args, kwargs=kwargs)
+    invocation_id = str(uuid.uuid4())
+    invocation_event = NodeInvocation(
+        invocation_id=invocation_id, args=args, kwargs=kwargs
+    )
     await emit(invocation_event)
 
     try:
         result = await call(*args, **kwargs)
     except Exception as e:
-        failure_event = NodeFailure.from_exception(e)
+        failure_event = NodeFailure.from_exception(e, invocation_id=invocation_id)
         await emit(failure_event)
         raise e
 
-    response_event = NodeResponse(response=result)
+    response_event = NodeResponse(invocation_id=invocation_id, response=result)
     await emit(response_event)
 
     return result
