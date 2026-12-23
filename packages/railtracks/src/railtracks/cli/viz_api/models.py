@@ -61,6 +61,19 @@ class NodeStatus(str, Enum):
     RUNNING = "running"
 
 
+class AttemptStatus(str, Enum):
+    """State of one run of a node's body; see :class:`NodeAttempt`.
+
+    ``cancelled`` is an attempt that ended with no outcome: a middleware such as
+    ``Timeout`` cancelled the body, and then either ran it again or ended the node.
+    """
+
+    SUCCESS = "success"
+    FAILURE = "failure"
+    RUNNING = "running"
+    CANCELLED = "cancelled"
+
+
 class LLMTraceSortField(str, Enum):
     """Sortable columns on ``GET /api/llm-traces``.
 
@@ -369,6 +382,10 @@ class TreeNode(BaseModel):
     node_type: str
     latency_seconds: float = 0.0
     failed: bool = False
+    #: How many times the node's body ran: one per ``node.invocation``. Above one
+    #: only when a middleware such as ``Retry`` ran it again, so a node can have
+    #: several and still not be ``failed``. Zero for a node stopped before it ran.
+    attempt_count: int = 0
     #: A Tool node that made decision requests; ``node_type`` stays "Tool".
     is_decision: bool = False
     #: The session's entry point: a null spatial parent recorded by the node's
@@ -420,6 +437,24 @@ class NodeError(BaseModel):
     traceback: str | None = None
 
 
+class NodeAttempt(BaseModel):
+    """One run of a node's body, from its ``node.invocation`` to the outcome that
+    followed it: a ``node.response``, a ``node.failure``, or none when the body
+    was cancelled."""
+
+    #: Epoch seconds.
+    started_at: float
+    #: Epoch seconds. None when no outcome followed: the attempt is running or
+    #: was cancelled, and no event says when a cancelled body stopped.
+    ended_at: float | None = None
+    status: AttemptStatus
+    #: Set exactly when ``status`` is "failure". It is this attempt's own
+    #: exception, which can differ from ``NodeDetail.error``: a ``Retry`` that
+    #: runs out raises its own error over the last attempt's. Its ``traceback``
+    #: is always None; ``NodeDetail.error`` carries the node's.
+    error: NodeError | None = None
+
+
 class NodeDetail(BaseModel):
     """Everything the node details panel renders for one selected node."""
 
@@ -432,6 +467,8 @@ class NodeDetail(BaseModel):
     status: NodeStatus
     #: Set exactly when ``status`` is "failure".
     error: NodeError | None = None
+    #: Every run of the node's body, in order; see ``TreeNode.attempt_count``.
+    attempts: list[NodeAttempt] = Field(default_factory=list)
     inputs: list[LLMContent] = Field(default_factory=list)
     #: Agent nodes: the final LLM reply. None for Tool nodes.
     output: LLMContent | None = None
@@ -473,6 +510,8 @@ class GraphNode(BaseModel):
     output_tokens: int = 0
     latency_seconds: float | None = None
     status: NodeStatus
+    #: See ``TreeNode.attempt_count``.
+    attempt_count: int = 0
     #: The session's entry point; see ``TreeNode.is_entry_point``.
     is_entry_point: bool = False
     guardrails: list[Guardrail] = Field(default_factory=list)

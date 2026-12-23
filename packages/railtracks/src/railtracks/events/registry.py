@@ -110,6 +110,7 @@ NAMESPACE_COLUMNS: dict[str, dict[str, ColumnSpec]] = {
         "node_id": STRING,
         "name": STRING,
         "node_type": STRING,
+        "invocation_id": STRING,
         "args": JSON,
         "kwargs": JSON,
         "response": JSON,
@@ -163,6 +164,12 @@ NAMESPACE_COLUMNS: dict[str, dict[str, ColumnSpec]] = {
         "error": STRING,
         "duration_seconds": FLOAT,
         "fatal": BOOLEAN,
+    },
+    "tool": {
+        **_CREATION,
+        "tool_call_id": STRING,
+        "tool_name": STRING,
+        "label": STRING,
     },
 }
 

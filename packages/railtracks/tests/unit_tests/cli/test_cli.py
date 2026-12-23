@@ -4,6 +4,8 @@
 Basic unit tests for railtracks CLI functionality
 """
 
+import errno
+import io
 import json
 import os
 import shutil
@@ -12,6 +14,8 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -20,6 +24,7 @@ from fastapi.testclient import TestClient
 from railtracks.cli import (
     SKILLS,
     SUPPORTED_TOOLS,
+    _serves_shared_ui,
     _visual_dependencies_available,
     add_skill,
     check_for_ui_update,
@@ -32,6 +37,7 @@ from railtracks.cli import (
     main,
     save_ui_version,
 )
+from railtracks.cli.constants import UI_LINK_TAG, legacy_ui_url, ui_url
 from railtracks.cli.io import (
     _print_update_available,
     print_error,
@@ -39,7 +45,23 @@ from railtracks.cli.io import (
     print_success,
     print_warning,
 )
-from railtracks.cli.viz_server import app
+from railtracks.cli.viz_server import RailtracksServer, app
+
+
+@pytest.mark.parametrize(
+    "print_message", [print_status, print_success, print_warning, print_error]
+)
+def test_prints_when_the_output_cannot_encode_emoji(monkeypatch, print_message):
+    """Windows encodes output sent to a file or a pipe as cp1252"""
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding="cp1252"))
+
+    print_message("🚀 running — ready")
+    sys.stdout.flush()
+
+    assert output.getvalue().decode("cp1252").strip() == (
+        "[railtracks] ? running — ready"
+    )
 
 
 class TestUtilityFunctions(unittest.TestCase):
@@ -394,7 +416,7 @@ class TestFastAPIEndpoints(unittest.TestCase):
         self.assertNotIn("private", response.text)
 
     def test_ui_serves_files_inside_selected_bundle(self):
-        ui_dir = Path(".railtracks/ui")
+        ui_dir = Path(".railtracks/beta-ui")
         ui_dir.mkdir(parents=True)
         (ui_dir / "asset.txt").write_text("public asset")
 
@@ -404,7 +426,7 @@ class TestFastAPIEndpoints(unittest.TestCase):
         self.assertEqual(response.text, "public asset")
 
     def test_ui_serves_index_at_root(self):
-        ui_dir = Path(".railtracks/ui")
+        ui_dir = Path(".railtracks/beta-ui")
         ui_dir.mkdir(parents=True)
         (ui_dir / "index.html").write_text("<html>spa shell</html>")
 
@@ -414,7 +436,7 @@ class TestFastAPIEndpoints(unittest.TestCase):
         self.assertEqual(response.text, "<html>spa shell</html>")
 
     def test_ui_rejects_percent_encoded_parent_traversal(self):
-        Path(".railtracks/ui").mkdir(parents=True)
+        Path(".railtracks/beta-ui").mkdir(parents=True)
         Path("secret.txt").write_text("must stay private")
 
         response = self.client.get("/..%2F..%2Fsecret.txt")
@@ -423,7 +445,7 @@ class TestFastAPIEndpoints(unittest.TestCase):
         self.assertNotIn("must stay private", response.text)
 
     def test_ui_rejects_symlinks_outside_selected_bundle(self):
-        ui_dir = Path(".railtracks/ui")
+        ui_dir = Path(".railtracks/beta-ui")
         ui_dir.mkdir(parents=True)
         secret = Path("secret.txt").resolve()
         secret.write_text("must stay private")
@@ -762,6 +784,11 @@ class TestPortChecking(unittest.TestCase):
             result = is_port_in_use(test_port)
             self.assertTrue(result)
 
+    def test_is_port_in_use_by_an_app_on_every_address(self):
+        """An app listening on every address has the port on localhost too"""
+        with socket.create_server(("", 0)) as server:
+            self.assertTrue(is_port_in_use(server.getsockname()[1]))
+
     @patch("railtracks.cli.print_error")
     @patch("railtracks.cli.is_port_in_use", return_value=True)
     @patch("railtracks.cli._visual_dependencies_available", return_value=True)
@@ -772,7 +799,10 @@ class TestPortChecking(unittest.TestCase):
             main()
 
         self.assertEqual(ctx.exception.code, 1)
-        mock_print_error.assert_any_call("Port 3030 is already in use!")
+        mock_print_error.assert_called_once_with(
+            "Port 3031 is in use. Stop the other server, or pass `--port` "
+            "to use another one."
+        )
 
     def test_viz_command_port_available(self):
         """Test viz command behavior when port is available"""
@@ -836,11 +866,49 @@ class TestPortChecking(unittest.TestCase):
         """Test port checking when socket operations fail"""
         # Mock socket to raise OSError
         mock_socket = MagicMock()
-        mock_socket.bind.side_effect = OSError("Socket error")
         mock_socket_class.return_value.__enter__.return_value = mock_socket
 
-        result = is_port_in_use(3030)
-        self.assertTrue(result)  # Should return True when socket fails to bind
+        for code, in_use in [
+            (errno.EADDRINUSE, True),
+            (errno.EACCES, False),
+            (errno.EADDRNOTAVAIL, False),
+        ]:
+            with self.subTest(code=errno.errorcode[code]):
+                mock_socket.bind.side_effect = OSError(code, "Socket error")
+                self.assertIs(is_port_in_use(3030), in_use)
+
+    @patch("railtracks.cli.socket.socket")
+    def test_port_checking_without_ipv6(self, mock_socket_class):
+        """An address family the machine doesn't support doesn't count as in use"""
+        mock_socket_class.side_effect = OSError(errno.EAFNOSUPPORT, "Unsupported")
+        self.assertFalse(is_port_in_use(3030))
+
+
+def test_port_is_in_use_when_only_ipv6_localhost_is_taken(monkeypatch):
+    addresses = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 0, 0, 0)),
+    ]
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as listener:
+        try:
+            listener.bind(("::1", 0))
+        except OSError:
+            pytest.skip("IPv6 loopback is not available")
+        listener.listen()
+        monkeypatch.setattr(
+            "railtracks.cli.socket.getaddrinfo", lambda *_, **__: addresses
+        )
+        assert is_port_in_use(listener.getsockname()[1])
+
+
+def test_port_is_free_right_after_its_server_stops():
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            connection, _ = listener.accept()
+            connection.close()
+            client.recv(1)
+    assert not is_port_in_use(port)
 
 
 class TestUIVersionTracking(unittest.TestCase):
@@ -869,13 +937,13 @@ class TestUIVersionTracking(unittest.TestCase):
 
     def test_get_stored_ui_version_with_file(self):
         """Returns the stored version string when the file exists"""
-        Path(".railtracks/.ui_version").write_text('"abc-etag-123"')
+        Path(".railtracks/.beta_ui_version").write_text('"abc-etag-123"')
         result = get_stored_ui_version()
         self.assertEqual(result, '"abc-etag-123"')
 
     def test_get_stored_ui_version_strips_whitespace(self):
         """Strips leading/trailing whitespace from the stored value"""
-        Path(".railtracks/.ui_version").write_text("  etag-value  \n")
+        Path(".railtracks/.beta_ui_version").write_text("  etag-value  \n")
         result = get_stored_ui_version()
         self.assertEqual(result, "etag-value")
 
@@ -884,14 +952,14 @@ class TestUIVersionTracking(unittest.TestCase):
     def test_save_ui_version_writes_file(self):
         """Writes the version string to the version file"""
         save_ui_version('"new-etag"')
-        content = Path(".railtracks/.ui_version").read_text()
+        content = Path(".railtracks/.beta_ui_version").read_text()
         self.assertEqual(content, '"new-etag"')
 
     def test_save_ui_version_overwrites_existing(self):
         """Overwrites an existing version file"""
-        Path(".railtracks/.ui_version").write_text("old-etag")
+        Path(".railtracks/.beta_ui_version").write_text("old-etag")
         save_ui_version("new-etag")
-        self.assertEqual(Path(".railtracks/.ui_version").read_text(), "new-etag")
+        self.assertEqual(Path(".railtracks/.beta_ui_version").read_text(), "new-etag")
 
     # --- get_remote_ui_version ---
 
@@ -939,7 +1007,7 @@ class TestUIVersionTracking(unittest.TestCase):
     @patch("railtracks.cli._print_update_available")
     def test_check_remote_unavailable_skips_warning(self, mock_print, _mock_remote):
         """Does not warn when the remote version cannot be fetched"""
-        Path(".railtracks/.ui_version").write_text("stored-etag")
+        Path(".railtracks/.beta_ui_version").write_text("stored-etag")
         check_for_ui_update()
         mock_print.assert_not_called()
 
@@ -947,7 +1015,7 @@ class TestUIVersionTracking(unittest.TestCase):
     @patch("railtracks.cli._print_update_available")
     def test_check_versions_match_no_warning(self, mock_print, _mock_remote):
         """Does not warn when stored and remote versions are the same"""
-        Path(".railtracks/.ui_version").write_text("stored-etag")
+        Path(".railtracks/.beta_ui_version").write_text("stored-etag")
         check_for_ui_update()
         mock_print.assert_not_called()
 
@@ -955,7 +1023,7 @@ class TestUIVersionTracking(unittest.TestCase):
     @patch("railtracks.cli._print_update_available")
     def test_check_versions_differ_shows_warning(self, mock_print, _mock_remote):
         """Calls _print_update_available when remote version differs from stored"""
-        Path(".railtracks/.ui_version").write_text("old-etag")
+        Path(".railtracks/.beta_ui_version").write_text("old-etag")
         check_for_ui_update()
         mock_print.assert_called_once()
 
@@ -967,7 +1035,13 @@ class TestUIVersionTracking(unittest.TestCase):
         _print_update_available()
         mock_print.assert_called_once()
         printed_text = mock_print.call_args[0][0]
-        self.assertIn("railtracks update", printed_text)
+        self.assertIn("'railtracks update'", printed_text)
+
+    @patch("builtins.print")
+    def test_print_update_available_names_legacy_flag(self, mock_print):
+        """A legacy UI notice points at the command that updates the legacy UI"""
+        _print_update_available(legacy=True)
+        self.assertIn("'railtracks update --legacy'", mock_print.call_args[0][0])
 
     # --- version file location ---
 
@@ -975,7 +1049,7 @@ class TestUIVersionTracking(unittest.TestCase):
         """Version file is stored inside the resolved railtracks home directory"""
         from railtracks.paths import resolve_railtracks_home
 
-        version_file = resolve_railtracks_home() / ".ui_version"
+        version_file = resolve_railtracks_home() / ".beta_ui_version"
         save_ui_version("test-etag")
         self.assertTrue(
             version_file.exists(),
@@ -987,7 +1061,9 @@ class TestUIVersionTracking(unittest.TestCase):
         """Beta builds do not require patching an installed package."""
         import railtracks.cli as cli_module
 
-        self.assertEqual(cli_module._ui_url(beta=True), "https://example.test/beta.zip")
+        self.assertEqual(
+            cli_module._ui_url(legacy=False), "https://example.test/beta.zip"
+        )
 
     # --- temp file cleanup on failure ---
 
@@ -1039,8 +1115,8 @@ class TestUIVersionTracking(unittest.TestCase):
         self, _mock_deps, _mock_port, _mock_dir, mock_server, mock_check, mock_download
     ):
         """viz command runs check_for_ui_update in a daemon thread, not blocking main"""
-        Path(".railtracks/ui").mkdir(parents=True, exist_ok=True)
-        Path(".railtracks/ui/index.html").write_text("ok")
+        Path(".railtracks/beta-ui").mkdir(parents=True, exist_ok=True)
+        Path(".railtracks/beta-ui/index.html").write_text("ok")
         thread_kwargs = {}
 
         real_thread = threading.Thread
@@ -1086,6 +1162,301 @@ class TestUIVersionTracking(unittest.TestCase):
         cli_module.main()
 
         mock_download.assert_called_once()
+
+
+@pytest.fixture
+def run_viz(monkeypatch, tmp_path):
+    """Run `railtracks viz <flags>` with the server, download and port check mocked.
+
+    The project has only the legacy UI installed, as after a pre-v2 `railtracks init`.
+    """
+    legacy_ui = tmp_path / ".railtracks" / "ui"
+    legacy_ui.mkdir(parents=True)
+    (legacy_ui / "index.html").write_text("legacy")
+    monkeypatch.setenv("RAILTRACKS_HOME", str(tmp_path))
+    monkeypatch.setattr("railtracks.cli.is_port_in_use", lambda port: False)
+    monkeypatch.setattr("railtracks.cli.check_for_ui_update", MagicMock())
+    mocks = MagicMock()
+    monkeypatch.setattr("railtracks.cli.download_and_extract_ui", mocks.download)
+    monkeypatch.setattr("railtracks.cli.viz_server.RailtracksServer", mocks.server)
+
+    def run(*flags):
+        monkeypatch.setattr(sys, "argv", ["railtracks", "viz", *flags])
+        main()
+        return mocks
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "flags, port, ui_subdir, legacy, ui_port",
+    [
+        ([], 3031, "beta-ui", False, 3031),
+        (["--beta"], 3031, "beta-ui", False, 3031),
+        (["--legacy"], 3030, "ui", True, 3030),
+        (["--port", "3031"], 3031, "beta-ui", False, 3031),
+        (["--port", "4000"], 4000, "beta-ui", False, 3031),
+        (["--port=4000"], 4000, "beta-ui", False, 3031),
+        (["--legacy", "--port", "4001"], 4001, "ui", True, 4001),
+        (["--port=4001", "--legacy"], 4001, "ui", True, 4001),
+    ],
+)
+def test_viz_flags_pick_ui_and_port(run_viz, flags, port, ui_subdir, legacy, ui_port):
+    mocks = run_viz(*flags)
+    mocks.server.assert_called_once_with(
+        port=port,
+        ui_subdir=ui_subdir,
+        legacy=legacy,
+        ui_port=ui_port,
+        ui_running=False,
+    )
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_viz_port_joins_a_running_ui_or_brings_its_own(
+    run_viz, monkeypatch, capsys, shared
+):
+    monkeypatch.setattr("railtracks.cli.is_port_in_use", lambda port: port == 3031)
+    monkeypatch.setattr("railtracks.cli._serves_shared_ui", lambda port: shared)
+
+    mocks = run_viz("--port", "4000")
+
+    mocks.server.assert_called_once_with(
+        port=4000,
+        ui_subdir="beta-ui",
+        legacy=False,
+        ui_port=3031 if shared else 4000,
+        ui_running=shared,
+    )
+    assert mocks.download.called is not shared
+    note = "Port 3031 is taken by another app or an older railtracks UI"
+    assert (note in capsys.readouterr().out) is not shared
+
+
+@pytest.mark.parametrize(
+    "status, page, shared",
+    [
+        (200, f"<head>{UI_LINK_TAG} /></head>", True),
+        (200, "<title>Conductr Local</title>", False),
+        (404, UI_LINK_TAG, False),
+    ],
+)
+def test_serves_shared_ui_reads_the_running_page(monkeypatch, status, page, shared):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(page.encode())
+
+        def log_message(self, *args):
+            pass
+
+    # A proxy setting must not send the check for a local port somewhere else.
+    monkeypatch.setenv("http_proxy", "http://localhost:1")
+    with HTTPServer(("localhost", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        assert _serves_shared_ui(server.server_port) is shared
+        server.shutdown()
+
+
+def test_serves_shared_ui_is_false_for_a_port_that_does_not_speak_http():
+    with socket.create_server(("localhost", 0)) as server:
+
+        def answer():
+            connection, _ = server.accept()
+            with connection:
+                connection.recv(1024)
+                connection.sendall(b"not http\r\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+        assert _serves_shared_ui(server.getsockname()[1]) is False
+
+
+def test_viz_downloads_v2_when_only_legacy_ui_is_installed(run_viz):
+    run_viz().download.assert_called_once_with(legacy=False)
+
+
+def test_viz_legacy_uses_the_installed_legacy_ui(run_viz):
+    run_viz("--legacy").download.assert_not_called()
+
+
+@pytest.mark.parametrize("flags, noted", [(["--beta"], True), ([], False)])
+def test_viz_beta_prints_note(run_viz, capsys, flags, noted):
+    run_viz(*flags)
+    assert ("`--beta` is no longer needed" in capsys.readouterr().out) is noted
+
+
+def test_viz_rejects_beta_with_legacy(run_viz, capsys):
+    with pytest.raises(SystemExit) as exc:
+        run_viz("--beta", "--legacy")
+    assert exc.value.code == 1
+    assert "can't be used together" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "flags, got",
+    [
+        (["--port"], ""),
+        (["--port="], ""),
+        (["--port", "--legacy"], ", got '--legacy'"),
+        (["--port", "abc"], ", got 'abc'"),
+        (["--port=40.5"], ", got '40.5'"),
+        (["--port", "0"], ", got '0'"),
+        (["--port", "-1"], ", got '-1'"),
+        (["--port", "65536"], ", got '65536'"),
+    ],
+)
+def test_viz_rejects_invalid_port(run_viz, capsys, flags, got):
+    with pytest.raises(SystemExit) as exc:
+        run_viz(*flags)
+    assert exc.value.code == 1
+    expected = f"`--port` needs an integer from 1 to 65535{got}."
+    assert expected in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv, legacy",
+    [
+        (["init"], False),
+        (["update"], False),
+        (["update", "--beta"], False),
+        (["update", "--legacy"], True),
+    ],
+)
+def test_init_and_update_pick_the_ui_to_download(monkeypatch, tmp_path, argv, legacy):
+    monkeypatch.setenv("RAILTRACKS_HOME", str(tmp_path))
+    urlopen = MagicMock(side_effect=urllib.error.URLError("offline"))
+    monkeypatch.setattr("railtracks.cli.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr(sys, "argv", ["railtracks", *argv])
+    with pytest.raises(SystemExit):
+        main()
+    urlopen.assert_called_once_with(legacy_ui_url if legacy else ui_url)
+
+
+@pytest.fixture
+def start_server(monkeypatch, tmp_path):
+    """Start a `RailtracksServer` in the project `my agent`, with uvicorn mocked.
+
+    Returns the uvicorn server and the address the browser was sent to.
+    """
+    monkeypatch.setenv("RAILTRACKS_HOME", str(tmp_path / "my agent"))
+    monkeypatch.setattr("railtracks.cli.viz_server._UI_SUBDIR", "beta-ui")
+    monkeypatch.setattr("railtracks.cli.viz_server._UI_PORT", None)
+    uvicorn_server = MagicMock()
+    monkeypatch.setattr("railtracks.cli.viz_server.uvicorn.Server", uvicorn_server)
+    monkeypatch.setattr("railtracks.cli.viz_server.time.sleep", lambda _: None)
+    opened = threading.Event()
+    browser = MagicMock(side_effect=lambda _: opened.set())
+    monkeypatch.setattr("railtracks.cli.viz_server.webbrowser.open", browser)
+
+    def start(**kwargs):
+        RailtracksServer(**kwargs).start()
+        assert opened.wait(timeout=5)
+        browser.assert_called_once()
+        return uvicorn_server, browser.call_args.args[0]
+
+    return start
+
+
+@pytest.mark.parametrize(
+    "legacy, url",
+    [
+        (False, "http://localhost:4000/?source=self"),
+        (True, "http://localhost:4000"),
+    ],
+)
+def test_server_uses_its_port_and_warns_only_for_v2(start_server, capsys, legacy, url):
+    uvicorn_server, opened = start_server(port=4000, legacy=legacy)
+
+    assert opened == url
+    assert uvicorn_server.call_args.args[0].port == 4000
+    uvicorn_server.return_value.run.assert_called_once_with(sockets=None)
+    out = capsys.readouterr().out
+    assert "running at http://localhost:4000" in out
+    assert "Serving files from" in out
+    assert ("Use `railtracks viz --legacy`" in out) is not legacy
+
+
+def test_server_joins_a_running_ui(start_server, capsys):
+    uvicorn_server, opened = start_server(port=4000, ui_port=3031, ui_running=True)
+
+    assert opened == (
+        "http://localhost:3031/?source=http://localhost:4000&name=my+agent"
+    )
+    uvicorn_server.return_value.run.assert_called_once_with(sockets=None)
+    out = capsys.readouterr().out
+    assert "UI: http://localhost:3031 (already running)" in out
+    assert "Serving files from" not in out
+
+
+@pytest.fixture
+def free_ports():
+    """Two different ports that nothing is using."""
+    with (
+        socket.create_server(("localhost", 0)) as first,
+        socket.create_server(("localhost", 0)) as second,
+    ):
+        return first.getsockname()[1], second.getsockname()[1]
+
+
+def test_server_listens_on_both_ports_when_no_ui_is_running(start_server, free_ports):
+    port, ui_port = free_ports
+    uvicorn_server, _ = start_server(port=port, ui_port=ui_port)
+
+    sockets = uvicorn_server.return_value.run.call_args.kwargs["sockets"]
+    try:
+        assert {sock.getsockname()[1] for sock in sockets} == {port, ui_port}
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
+def test_server_listens_once_on_a_repeated_address(monkeypatch, free_ports):
+    """`localhost` on two lines of /etc/hosts resolves to the same address twice"""
+    resolve = socket.getaddrinfo
+    monkeypatch.setattr(
+        "railtracks.cli.viz_server.socket.getaddrinfo",
+        lambda *args, **kwargs: resolve(*args, **kwargs) * 2,
+    )
+    port, ui_port = free_ports
+
+    sockets = RailtracksServer(port=port, ui_port=ui_port)._open_sockets()
+    try:
+        addresses = [sock.getsockname() for sock in sockets]
+        assert {address[1] for address in addresses} == {port, ui_port}
+        assert len(addresses) == len(set(addresses))
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
+def test_server_exits_when_a_port_is_taken_before_it_listens(free_ports, capsys):
+    port, ui_port = free_ports
+    with socket.create_server(("localhost", port)):
+        with pytest.raises(SystemExit) as exc:
+            RailtracksServer(port=port, ui_port=ui_port)._open_sockets()
+    assert exc.value.code == 1
+    assert "Could not listen on ports" in capsys.readouterr().out
+
+
+def test_data_port_redirects_to_the_ui(monkeypatch, tmp_path):
+    ui = tmp_path / ".railtracks" / "beta-ui"
+    ui.mkdir(parents=True)
+    (ui / "index.html").write_text("the UI")
+    monkeypatch.setenv("RAILTRACKS_HOME", str(tmp_path))
+    monkeypatch.setattr("railtracks.cli.viz_server._UI_PORT", 3031)
+
+    assert TestClient(app, base_url="http://localhost:3031").get("/").text == "the UI"
+
+    data = TestClient(app, base_url="http://localhost:4000", follow_redirects=False)
+    # The port comes from the connection, so a `Host` header can't change it.
+    response = data.get("/", headers={"Host": "localhost:3031"})
+    assert response.status_code == 307
+    assert response.headers["location"] == (
+        f"http://localhost:3031/?source=http://localhost:4000&name={tmp_path.name}"
+    )
+    assert data.get("/index.html").status_code == 404
+    assert data.get("/openapi.json").status_code == 200
 
 
 class TestMainDispatch(unittest.TestCase):
@@ -1185,7 +1556,6 @@ class TestLazyGetattr(unittest.TestCase):
     def test_railtracks_server_resolves(self):
         """railtracks.cli.RailtracksServer lazily loads the class from viz_server"""
         import railtracks.cli as cli_module
-        from railtracks.cli.viz_server import RailtracksServer
 
         self.assertIs(cli_module.RailtracksServer, RailtracksServer)
 

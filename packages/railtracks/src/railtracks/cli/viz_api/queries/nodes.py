@@ -31,6 +31,9 @@ def list_session_node_rows(
     marks a root. ``failed`` is the outcome ``node.destruction`` reports, so a node
     that recovered from a failed attempt did not fail. A node with no destruction
     (still running, or cancelled) failed if any ``node.failure`` was seen.
+
+    ``attempt_count`` counts ``node.invocation`` events: a retrying middleware
+    emits one each time it runs the node's body again.
     """
     sql = """
     WITH creation AS (
@@ -44,6 +47,13 @@ def list_session_node_rows(
              MIN(timestamp)                     AS started_at
       FROM node
       WHERE event_type = 'node.started' AND scope_id = ?
+      GROUP BY parent_node_id
+    ),
+    attempts AS (
+      SELECT parent_node_id                     AS node_id,
+             COUNT(*)                           AS attempt_count
+      FROM node
+      WHERE event_type = 'node.invocation' AND scope_id = ?
       GROUP BY parent_node_id
     ),
     destruction AS (
@@ -68,10 +78,12 @@ def list_session_node_rows(
            EPOCH(c.created_at)              AS created_at,
            EPOCH(st.started_at)             AS started_at,
            EPOCH(d.ended_at)                AS ended_at,
+           COALESCE(a.attempt_count, 0)     AS attempt_count,
            COALESCE(d.status = 'failure', f.node_id IS NOT NULL)
                                             AS failed
     FROM creation c
     LEFT JOIN started    st USING (node_id)
+    LEFT JOIN attempts    a USING (node_id)
     LEFT JOIN destruction d USING (node_id)
     LEFT JOIN failure     f USING (node_id)
     ORDER BY created_at ASC
@@ -79,7 +91,7 @@ def list_session_node_rows(
     return _rows(
         con,
         sql,
-        (session_id, session_id, session_id, session_id),
+        (session_id,) * 5,
         label=f"list_session_node_rows({session_id[:8]})",
     )
 
@@ -282,6 +294,87 @@ def get_node_error(
         label=f"get_node_error({node_id[:8]})",
     )
     return rows[0] if rows else None
+
+
+def list_node_attempts(
+    con: DuckDBPyConnection, session_id: str, node_id: str
+) -> list[dict[str, Any]]:
+    """Each run of a node's body, in order, with the outcome that ended it.
+
+    An attempt is one ``node.invocation`` plus the ``node.response`` or
+    ``node.failure`` that carries the same ``invocation_id``. A body that was
+    cancelled, as by ``Timeout``, emits no outcome: its attempt is "cancelled"
+    once a later attempt starts or the node ends, and "running" until then.
+    Either way ``ended_at`` is None, since no event says when the body stopped.
+
+    Attempts are ordered by start time. Attempts that start in the same clock
+    tick put failures first and a success last, since a retry stops at its
+    first success; failures in the same tick keep no particular order.
+    """
+    sql = """
+    WITH ev AS (
+      SELECT event_type,
+             timestamp,
+             event_id,
+             invocation_id,
+             exception_name,
+             exception_message
+      FROM node
+      WHERE event_type IN ('node.invocation', 'node.response',
+                           'node.failure', 'node.destruction')
+        AND scope_id = ?
+        AND parent_node_id = ?
+    ),
+    outcome AS (
+      SELECT invocation_id,
+             ANY_VALUE(event_type)                                 AS outcome,
+             MAX(timestamp)                                        AS ended_at,
+             ANY_VALUE(exception_name)                             AS name,
+             ANY_VALUE(exception_message)                          AS message
+      FROM ev
+      WHERE event_type IN ('node.response', 'node.failure')
+      GROUP BY invocation_id
+    ),
+    attempt AS (
+      SELECT i.timestamp                                           AS started_at,
+             o.ended_at,
+             o.outcome,
+             o.name,
+             o.message,
+             ROW_NUMBER() OVER (
+               ORDER BY i.timestamp,
+                        CASE o.outcome WHEN 'node.failure'  THEN 0
+                                       WHEN 'node.response' THEN 2
+                                       ELSE 1
+                        END,
+                        i.event_id
+             )                                                     AS attempt,
+             COUNT(*) OVER ()                                      AS attempts
+      FROM ev i
+      LEFT JOIN outcome o USING (invocation_id)
+      WHERE i.event_type = 'node.invocation'
+    )
+    SELECT EPOCH(started_at)                                       AS started_at,
+           EPOCH(ended_at)                                         AS ended_at,
+           CASE
+             WHEN outcome = 'node.response' THEN 'success'
+             WHEN outcome = 'node.failure'  THEN 'failure'
+             WHEN attempt < attempts
+               OR EXISTS (SELECT 1 FROM ev
+                          WHERE event_type = 'node.destruction')   THEN 'cancelled'
+             ELSE 'running'
+           END                                                     AS status,
+           name,
+           message
+    FROM attempt
+    ORDER BY attempt
+    """
+    return _rows(
+        con,
+        sql,
+        (session_id, node_id),
+        label=f"list_node_attempts({node_id[:8]})",
+    )
 
 
 def get_agent_io(

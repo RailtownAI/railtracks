@@ -102,8 +102,10 @@ class NodeStarted(NodeEventBase):
 
 @dataclass(kw_only=True)
 class NodeInvocation(NodeEventBase):
-    """Entering the node body."""
+    """Entering the node body. `invocation_id` is new for each run of the body, and the
+    `node.response` or `node.failure` that ends the run carries the same one."""
 
+    invocation_id: str
     args: tuple[Any, ...]
     kwargs: dict[str, Any]
 
@@ -116,6 +118,7 @@ class NodeFailure(NodeEventBase, FailureMixin):
     """One run of the node's body raised. This is inside the node's middleware, which
     may still retry or recover; `node.destruction` carries the final outcome."""
 
+    invocation_id: str
     traceback: str = ""
     frames: list[Frame] = field(default_factory=list)
     fatal: bool = False
@@ -132,6 +135,7 @@ class NodeFailure(NodeEventBase, FailureMixin):
 class NodeResponse(NodeEventBase):
     """The node's own response (inside its middleware)."""
 
+    invocation_id: str
     response: Any
 
     def event_type(self) -> str:

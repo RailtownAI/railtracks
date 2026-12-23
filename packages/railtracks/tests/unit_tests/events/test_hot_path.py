@@ -13,7 +13,9 @@ import asyncio
 import pytest
 import railtracks as rt
 from railtracks.exceptions import GlobalTimeOutError
+from railtracks.llm.retries import FixedRetry
 from railtracks.observability import Event, configure_writers
+from railtracks.prebuilt.middleware import Retry
 
 
 class _Collecting:
@@ -145,3 +147,39 @@ async def test_a_cancelled_node_reports_no_outcome():
     ids = _ids_by_name(writer.events)
     lifecycle = _lifecycle(writer.events, name="cut_off", node_id=ids["cut_off"])
     assert lifecycle == ["node.creation", "node.started", "node.invocation"]
+
+
+async def test_each_attempt_pairs_its_invocation_and_outcome():
+    writer = _Collecting()
+    configure_writers([writer])
+    calls = 0
+
+    @rt.function_node(
+        middleware=[
+            Retry(approach=FixedRetry(max_tries=2, delay=0), retry_on=(ValueError,))
+        ],
+    )
+    def flaky(x: int) -> int:
+        """Fails once, then succeeds."""
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ValueError("first try")
+        return x
+
+    with rt.Session(flow_name="events-test"):
+        assert await rt.call(flaky, 1) == 1
+
+    attempts = [
+        (e.event_type, e.payload["invocation_id"])
+        for e in _node_events(writer.events)
+        if e.event_type in ("node.invocation", "node.response", "node.failure")
+    ]
+    first, second = attempts[0][1], attempts[2][1]
+    assert first != second
+    assert attempts == [
+        ("node.invocation", first),
+        ("node.failure", first),
+        ("node.invocation", second),
+        ("node.response", second),
+    ]

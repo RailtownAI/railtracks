@@ -34,6 +34,7 @@ from ..row_mapping import (
     _is_entry_point,
     _latency,
     _node_status,
+    _row_to_attempt,
     _row_to_session_middleware,
     _row_to_summary,
     _to_llm_content,
@@ -206,6 +207,7 @@ async def get_node_detail(
         if status is NodeStatus.FAILURE
         else None
     )
+    attempts = queries.list_node_attempts(q.con, session_id, node_id)
     guardrails = queries.list_guardrails_by_node(q.con, session_id).get(node_id, [])
 
     node_type = this_row["node_type"]
@@ -236,6 +238,7 @@ async def get_node_detail(
         name=name,
         status=status,
         error=NodeError(**error) if error else None,
+        attempts=[_row_to_attempt(a) for a in attempts],
         inputs=inputs,
         output=output,
         tool_output=tool_output,
@@ -285,6 +288,7 @@ async def get_session_graph(
                 output_tokens=totals["output_tokens"],
                 latency_seconds=_latency(n),
                 status=_node_status(n),
+                attempt_count=n["attempt_count"],
                 is_entry_point=_is_entry_point(n),
                 guardrails=[
                     Guardrail(**g) for g in guardrails_by_node.get(n["node_id"], [])
