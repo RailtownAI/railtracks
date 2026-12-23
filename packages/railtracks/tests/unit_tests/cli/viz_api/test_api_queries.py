@@ -101,6 +101,7 @@ def _raising_middleware_events(session_id: str, name: str) -> list[dict[str, obj
                 **relationship,
                 "exception_name": "RuntimeError",
                 "exception_message": f"stopped-{session_id}",
+                "raised_here": True,
             },
         ),
     ]
@@ -217,8 +218,7 @@ def _verifier_stack_events(
     raising) reports through ``middleware.verifier.pre.failure`` instead, since
     there is no decision to report. Either way, the verifier's own node never
     ran, so there is no ``node.failure``/``llm.failure`` for either failure to
-    inherit -- exercising exactly the gap ``callee_failures``' verifier branch
-    closes.
+    inherit; only ``raised_here`` tells the verifier from the wrapper.
     """
     node_id = f"node-{session_id}"
     message = f"stopped-{session_id}"
@@ -308,6 +308,7 @@ def _verifier_stack_events(
                 **verifier,
                 "exception_name": "ValueError" if crash else "VerifierRejectedError",
                 "exception_message": message,
+                "raised_here": True,
             },
         )
     )
@@ -316,7 +317,12 @@ def _verifier_stack_events(
             f"failure-outer-{session_id}",
             "middleware.failure",
             session_id,
-            {**outer, "exception_name": "ValueError", "exception_message": message},
+            {
+                **outer,
+                "exception_name": "ValueError",
+                "exception_message": message,
+                "raised_here": False,
+            },
         )
     )
     return events
@@ -775,6 +781,134 @@ def test_wrapper_outside_a_failing_verifier_is_not_marked_blocked(
         1,
     )
     assert (rows["the_verifier"]["blocks"], rows["the_verifier"]["interruptions"]) == (
+        1,
+        0,
+    )
+
+
+def _stacked_failure_events(
+    session_id: str,
+    layers: list[tuple[str, bool]],
+    *,
+    node_failure_message: str | None = None,
+) -> list[dict[str, object]]:
+    """Middleware ``layers`` (outermost first, each ``(name, raised_here)``) on one node,
+    all failing with the same message, after an optional ``node.failure`` with that message."""
+    node_id = f"node-{session_id}"
+    message = "timed out"
+    events = [
+        _event(
+            f"session-{session_id}",
+            "session.started",
+            session_id,
+            {"session_id": session_id, "flow_name": f"flow-{session_id}"},
+        ),
+        _event(
+            f"node-{session_id}",
+            "node.creation",
+            session_id,
+            {"node_id": node_id, "name": node_id, "node_type": "Agent"},
+        ),
+    ]
+    if node_failure_message is not None:
+        events.append(
+            _event(
+                f"node-failure-{session_id}",
+                "node.failure",
+                session_id,
+                {
+                    "spatial_parent_type": "node",
+                    "parent_type": "node",
+                    "parent_node_id": node_id,
+                    "exception_name": "TimeoutError",
+                    "exception_message": node_failure_message,
+                },
+            )
+        )
+    for name, raised_here in reversed(layers):
+        relationship = {
+            "spatial_parent_type": "node_and_middleware",
+            "spatial_parent_node_id": node_id,
+            "parent_type": "middleware",
+            "parent_middleware_type_id": f"type-{name}",
+            "parent_middleware_invoke_id": f"invoke-{name}",
+        }
+        events.extend(
+            [
+                _event(
+                    f"creation-{name}",
+                    "middleware.creation",
+                    session_id,
+                    {"middleware_type_id": f"type-{name}", "middleware_name": name},
+                ),
+                _event(
+                    f"failure-{name}",
+                    "middleware.failure",
+                    session_id,
+                    {
+                        **relationship,
+                        "exception_name": "TimeoutError",
+                        "exception_message": message,
+                        "raised_here": raised_here,
+                    },
+                ),
+            ]
+        )
+    return events
+
+
+def _middleware_rows_by_name(tmp_path: Path) -> dict[str, dict[str, object]]:
+    query = queries.get_query(tmp_path)
+    assert query is not None
+    return {
+        row["middleware_name"]: row
+        for row in queries.list_middleware_rows(
+            query.con,
+            limit=100,
+            offset=0,
+            sort_by=MiddlewareSortField.INVOCATIONS,
+            order=SortOrder.DESC,
+        )
+    }
+
+
+def test_passthrough_wrapper_around_a_blocking_middleware_is_not_a_block(
+    tmp_path: Path,
+) -> None:
+    _write_events(
+        tmp_path,
+        "one",
+        *_stacked_failure_events(
+            "one", [("outer_audit", False), ("policy_block", True)]
+        ),
+    )
+
+    rows = _middleware_rows_by_name(tmp_path)
+
+    assert (rows["outer_audit"]["blocks"], rows["outer_audit"]["interruptions"]) == (
+        0,
+        1,
+    )
+    assert (rows["policy_block"]["blocks"], rows["policy_block"]["interruptions"]) == (
+        1,
+        0,
+    )
+
+
+def test_middleware_raising_its_own_exception_with_a_callee_message_is_a_block(
+    tmp_path: Path,
+) -> None:
+    _write_events(
+        tmp_path,
+        "one",
+        *_stacked_failure_events(
+            "one", [("own_timeout", True)], node_failure_message="timed out"
+        ),
+    )
+
+    rows = _middleware_rows_by_name(tmp_path)
+
+    assert (rows["own_timeout"]["blocks"], rows["own_timeout"]["interruptions"]) == (
         1,
         0,
     )
@@ -1406,16 +1540,19 @@ def _agent_calling_a_decision_node_events(session_id: str) -> list[dict[str, obj
                 (_PLAIN_TOOL_NODE, "Lookup", "Tool"),
             )
         ),
-        _event(
-            "invocation-decision",
-            "node.invocation",
-            session_id,
-            {
-                "parent_type": "node",
-                "parent_node_id": _DECISION_NODE,
-                "spatial_parent_type": "node",
-                "spatial_parent_node_id": _AGENT_NODE,
-            },
+        *(
+            _event(
+                f"{event_type}-decision",
+                event_type,
+                session_id,
+                {
+                    "parent_type": "node",
+                    "parent_node_id": _DECISION_NODE,
+                    "spatial_parent_type": "node",
+                    "spatial_parent_node_id": _AGENT_NODE,
+                },
+            )
+            for event_type in ("node.started", "node.invocation")
         ),
     ]
     events += _decision_call_events(
@@ -1490,8 +1627,8 @@ def test_node_blocked_by_its_own_middleware_nests_under_its_caller_as_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A ``@wrap_node`` guard on ``worker`` asks ``judge``, then raises before
-    ``worker`` runs, so only ``worker``'s ``node.destruction`` names its caller
-    and its failure."""
+    ``worker`` runs, so ``worker`` records only that it started and its failed
+    destruction."""
 
     def node_event(
         event_type: str, node_id: str, spatial: dict[str, object], **payload: object
@@ -1531,8 +1668,9 @@ def test_node_blocked_by_its_own_middleware_nests_under_its_caller_as_failed(
             )
             for node_id in ("orchestrator", "worker", "judge")
         ),
-        node_event("node.invocation", "orchestrator", root),
-        node_event("node.invocation", "judge", from_guard),
+        node_event("node.started", "orchestrator", root),
+        node_event("node.started", "worker", from_orchestrator),
+        node_event("node.started", "judge", from_guard),
         node_event("node.destruction", "judge", from_guard, status="success"),
         node_event("node.destruction", "worker", from_orchestrator, status="failure"),
         node_event("node.destruction", "orchestrator", root, status="failure"),
@@ -1562,7 +1700,6 @@ def test_node_blocked_by_its_own_middleware_nests_under_its_caller_as_failed(
         "worker": "orchestrator",
         "judge": "worker",
     }
-    # worker's parent comes from its destruction alone, and still is not null.
     entry_flags = {"orchestrator": True, "worker": False, "judge": False}
     assert {n["node_id"]: n["is_entry_point"] for n in _flatten(tree)} == entry_flags
     assert {n["id"]: n["is_entry_point"] for n in graph["nodes"]} == entry_flags
@@ -1587,10 +1724,10 @@ def test_tree_and_graph_flag_the_same_entry_point(
             {"node_id": node_id, "name": node_id, "node_type": node_type},
         )
 
-    def invocation(node_id: str, parent: str | None) -> dict[str, object]:
+    def started(node_id: str, parent: str | None) -> dict[str, object]:
         return _event(
-            f"node.invocation-{node_id}",
-            "node.invocation",
+            f"node.started-{node_id}",
+            "node.started",
             _ENTRY_SESSION,
             {
                 "parent_type": "node",
@@ -1614,10 +1751,10 @@ def test_tree_and_graph_flag_the_same_entry_point(
         creation("router", "Other"),
         creation("routed", "Tool"),
         creation("not_started", "Tool"),
-        invocation("entry", None),
-        invocation("helper", "entry"),
-        invocation("router", "entry"),
-        invocation("routed", "router"),
+        started("entry", None),
+        started("helper", "entry"),
+        started("router", "entry"),
+        started("routed", "router"),
     )
     monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
     client = TestClient(app)

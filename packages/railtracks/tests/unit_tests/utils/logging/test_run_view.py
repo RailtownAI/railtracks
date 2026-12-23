@@ -76,6 +76,12 @@ def _node_started(node_id: str, name: str, caller: str | None) -> list[Event]:
     return [
         _event("node.creation", node_id=node_id, name=name, node_type="Tool"),
         _event(
+            "node.started",
+            parent_node_id=node_id,
+            spatial_parent_type="node",
+            spatial_parent_node_id=caller,
+        ),
+        _event(
             "node.invocation",
             parent_node_id=node_id,
             spatial_parent_type="node",
@@ -460,12 +466,8 @@ def test_guardrail_decision_shows_at_debug(output, level):
         _started(),
         _node_started(ENTRY, "Entry", caller=None),
         _event(
-            "llm.invocation",
-            spatial_parent_node_id=ENTRY,
-            parent_llm_invoke_id=LLM_CALL,
-        ),
-        _event(
             "middleware.guard.input.response",
+            spatial_parent_node_id=ENTRY,
             spatial_parent_llm_invoke_id=LLM_CALL,
             parent_middleware_type_id="mw-1",
             parent_middleware_invoke_id=MIDDLEWARE_CALL,

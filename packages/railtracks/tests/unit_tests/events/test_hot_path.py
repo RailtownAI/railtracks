@@ -82,6 +82,7 @@ async def test_parent_child_lifecycle_and_parents():
     for name, node_id in ids.items():
         assert _lifecycle(writer.events, name=name, node_id=node_id) == [
             "node.creation",
+            "node.started",
             "node.invocation",
             "node.response",
             "node.destruction",
@@ -119,6 +120,7 @@ async def test_failure_emits_node_failure_and_no_response():
     # failure replaces the response; destruction still fires as the node unwinds
     assert lifecycle == [
         "node.creation",
+        "node.started",
         "node.invocation",
         "node.failure",
         "node.destruction",
@@ -144,7 +146,7 @@ async def test_a_cancelled_node_reports_no_outcome():
 
     ids = _ids_by_name(writer.events)
     lifecycle = _lifecycle(writer.events, name="cut_off", node_id=ids["cut_off"])
-    assert lifecycle == ["node.creation", "node.invocation"]
+    assert lifecycle == ["node.creation", "node.started", "node.invocation"]
 
 
 async def test_each_attempt_pairs_its_invocation_and_outcome():

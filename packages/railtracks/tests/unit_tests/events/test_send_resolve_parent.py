@@ -133,7 +133,7 @@ async def test_middleware_event_under_llm_scope_resolves_llm_spatial_parent():
                 event = await _pipe(MiddlewareInvocationEvent(args=(), kwargs={}))
 
     assert event.spatial_parent == LLMAndMiddlewareSpatialParent(
-        llm_invoke_id=llm_call_data.call_id, middleware_invoke_id=None
+        node_id="node-1", llm_invoke_id=llm_call_data.call_id, middleware_invoke_id=None
     )
     assert event.parent == MiddlewareParent(
         middleware_type_id="guard-A", middleware_invoke_id=call_id
@@ -152,7 +152,9 @@ async def test_nested_model_middleware_under_llm_scope_records_enclosing_invoke_
                     event = await _pipe(MiddlewareInvocationEvent(args=(), kwargs={}))
 
     assert event.spatial_parent == LLMAndMiddlewareSpatialParent(
-        llm_invoke_id=llm_call_data.call_id, middleware_invoke_id=a_call_id
+        node_id="node-1",
+        llm_invoke_id=llm_call_data.call_id,
+        middleware_invoke_id=a_call_id,
     )
     assert event.parent == MiddlewareParent(
         middleware_type_id="guard-B", middleware_invoke_id=b_call_id
@@ -180,7 +182,7 @@ async def test_parent_middleware_does_not_cross_the_llm_boundary():
                     event = await _pipe(MiddlewareInvocationEvent(args=(), kwargs={}))
 
     assert event.spatial_parent == LLMAndMiddlewareSpatialParent(
-        llm_invoke_id=llm_call_data.call_id, middleware_invoke_id=None
+        node_id="node-1", llm_invoke_id=llm_call_data.call_id, middleware_invoke_id=None
     )
     assert event.parent == MiddlewareParent(
         middleware_type_id="model-mw-B", middleware_invoke_id=b_call_id

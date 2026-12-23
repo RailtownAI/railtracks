@@ -8,10 +8,10 @@ each rule has one implementation. A second copy of any of them would
 eventually disagree with the first, which is the failure the shared ``WHERE``
 clause discipline elsewhere in this package exists to prevent.
 
-The CTE constants below are the four denormalizing joins reused by multiple
-modules — session flow, node name, node-invocation span, middleware name, and
-LLM creation. Each is a self-contained CTE without punctuation; callers add
-commas where they chain fragments.
+The CTE constants below are the denormalizing joins reused by multiple
+modules — session flow, node name, middleware name, and LLM creation. Each is
+a self-contained CTE without punctuation; callers add commas where they chain
+fragments.
 """
 
 from __future__ import annotations
@@ -174,44 +174,7 @@ _NODE_JOIN_CTE = """
       GROUP BY scope_id, node_id
     )"""
 
-#: Each node invocation as a half-open interval, so an event with no node key of
-#: its own can be attributed to the node that was running when it fired.
-#:
-#: **Why this exists.** A middleware in the LLM band carries only
-#: ``spatial_parent_llm_invoke_id``, and the node is recovered by hopping through
-#: that invocation's ``llm.*`` events. When a guard *blocks*, there are no such
-#: events — the guard runs before ``llm.invocation`` fires, so the hop finds
-#: nothing and the decision is dropped. That is not a rounding error in the data:
-#: measured over 104 guard decisions, the hop resolved 91 and dropped 13, and
-#: **all 13 were blocks**. The node-level guardrail marker could therefore never
-#: show a block, which is what had a session tree reporting "all allowed" beside a
-#: Middleware column that correctly said one call was stopped.
-#:
-#: **Why containment and not "the most recent invocation".** Node invocations
-#: overlap — 122 overlapping pairs across 47 of 109 sessions on the measured store
-#: — so the latest preceding ``node.invocation`` is often a node that had already
-#: returned. Taking the innermost interval that *contains* the timestamp instead
-#: reproduces what a call stack would say. Both were checked against the LLM hop
-#: wherever both resolve: containment agreed 89 of 89, the latest-preceding rule
-#: 81 of 91.
-#:
-#: ``node.destruction`` closes the interval alongside response/failure because a
-#: node that raised may emit only the former.
-_NODE_SPAN_CTE = """
-    node_spans AS (
-      SELECT scope_id,
-             CAST(parent_node_id AS VARCHAR) AS node_id,
-             MIN(timestamp) FILTER (WHERE event_type = 'node.invocation')  AS opened_at,
-             MAX(timestamp) FILTER (WHERE event_type IN ('node.response',
-                                                        'node.failure',
-                                                        'node.destruction')) AS closed_at
-      FROM node
-      WHERE parent_node_id IS NOT NULL
-      GROUP BY scope_id, parent_node_id
-      HAVING MIN(timestamp) FILTER (WHERE event_type = 'node.invocation') IS NOT NULL
-    )"""
-
-#: Middleware name per ``middleware_type_id``, the only place a name is recorded.
+#: Middleware name per session and ``middleware_type_id``, the only place a name is recorded.
 #:
 #: ``middleware.creation`` is the *sole* event carrying ``middleware_name``:
 #: every other middleware event — invocation, response, failure, guard decision —
@@ -220,19 +183,19 @@ _NODE_SPAN_CTE = """
 #: search for one matches only its creations: 81 rows on a stream where that
 #: middleware ran 79 times.
 #:
-#: Grouped by the join key, and **globally rather than per session**, for the two
-#: reasons :func:`_middleware_rows_cte` documents: a shared middleware gets a
-#: creation event in every session it runs in, and a session whose own creation
-#: is missing should still resolve. Shared by the middleware endpoints and the
-#: event log so the two cannot disagree about which events belong to a name.
+#: Every middleware announces itself once in each session it runs in, before its
+#: first event there, so a session's own creation names all of its events. Join on
+#: ``scope_id`` as well as ``type_id``. Shared by the middleware endpoints, the
+#: shield markers and the event log so they cannot disagree about a name.
 _MIDDLEWARE_NAME_CTE = """
     mw_names AS (
-      SELECT middleware_type_id         AS type_id,
-             ANY_VALUE(middleware_name) AS middleware_name
+      SELECT scope_id,
+             CAST(middleware_type_id AS VARCHAR) AS type_id,
+             ANY_VALUE(middleware_name)          AS middleware_name
       FROM middleware
       WHERE event_type = 'middleware.creation'
         AND middleware_type_id IS NOT NULL
-      GROUP BY middleware_type_id
+      GROUP BY scope_id, middleware_type_id
     )"""
 
 #: Model name/provider per (session, LLM), grouped by the join key so a

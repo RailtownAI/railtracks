@@ -65,10 +65,7 @@ def context_spatial_parent(scope: ScopeLink[ScopeEntry] | None):
             )
 
         if link.value.kind is ScopeKind.LLM:
-            return LLMAndMiddlewareSpatialParent(
-                llm_invoke_id=link.value.id,
-                middleware_invoke_id=middleware_invoke_id,
-            )
+            return _llm_and_middleware_spatial_parent(link, middleware_invoke_id)
 
         link = link.parent
 
@@ -191,13 +188,23 @@ def middleware_spatial_parent(scope: ScopeLink[ScopeEntry] | None):
             )
 
         if link.value.kind == ScopeKind.LLM:
-            return LLMAndMiddlewareSpatialParent(
-                llm_invoke_id=link.value.id,
-                middleware_invoke_id=middleware_invoke_id,
-            )
+            return _llm_and_middleware_spatial_parent(link, middleware_invoke_id)
 
         assert not link.value.kind == ScopeKind.NODE_BODY, (
             "Unexpected NODE_BODY scope entry for model middleware spatial parent resolution"
         )
 
         link = link.parent
+
+
+def _llm_and_middleware_spatial_parent(
+    llm_link: ScopeLink[ScopeEntry], middleware_invoke_id: str | None
+) -> LLMAndMiddlewareSpatialParent:
+    """An LLM-anchored parent, plus the node that made the model call."""
+    node_link = llm_link.find_link(lambda e: e.kind in _NODE_KINDS)
+    assert node_link is not None, "Expected a node scope entry below the LLM call"
+    return LLMAndMiddlewareSpatialParent(
+        node_id=node_link.value.id,
+        llm_invoke_id=llm_link.value.id,
+        middleware_invoke_id=middleware_invoke_id,
+    )

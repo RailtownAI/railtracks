@@ -27,7 +27,6 @@ from ..models import (
 from ._common import (
     _MIDDLEWARE_NAME_CTE,
     _NODE_JOIN_CTE,
-    _NODE_SPAN_CTE,
     _SESSION_JOIN_CTE,
     _in_clause,
     _order_clause,
@@ -136,30 +135,15 @@ def _middleware_rows_cte() -> str:
     Four things are resolved here so the listing, its count and its stats read
     one definition:
 
-    * **Name**, from ``middleware.creation`` joined on ``middleware_type_id`` and
-      **grouped by it**. The grouping is required, not tidiness: one middleware
-      object is shared by every run, so its type_id gets a creation event in every
-      session it runs in, and an ungrouped join would fan each of its events out
-      once per session in the store. The join is global rather than
-      session-scoped so a session whose own creation is missing still resolves,
-      as it does for stores recorded by releases that announced a shared
-      middleware only in the first session of a process.
-
-      It stays a ``LEFT`` join with a fallback label anyway. An unresolvable
-      middleware should appear as an unnamed row rather than vanish — a stream
-      truncated mid-session is the case, and silently dropping its events would
-      under-report every count on the page.
+    * **Name**, from the session's own ``middleware.creation``, per
+      :data:`_MIDDLEWARE_NAME_CTE`.
 
     * **Kind and band**, per :data:`_MIDDLEWARE_KIND_CASE`, over every event for
       the type_id regardless of the request's filters.
 
-    * **The node**, which middleware events do not carry directly. Node-band
-      events name it under ``spatial_parent_node_id``; LLM-band events name only
-      the LLM invocation they wrapped, under ``spatial_parent_llm_invoke_id``, and
-      the ``llm.*`` events for that invocation name the node — the same hop the
-      event log makes. Grouped by the join key, like every join here. When the hop
-      finds nothing, :data:`_NODE_SPAN_CTE` supplies the node that was running;
-      see there for why that is a containment test and not a nearest-preceding one.
+    * **The node**, read from ``spatial_parent_node_id``. Every middleware event
+      records the node it ran for, including model-call middleware, which also
+      names the model call it wrapped.
 
     * **The decision**, flattened out of the ``decision`` payload into ``action``
       and ``reason``. Only ``middleware.guard.*.response`` carries one; every
@@ -182,66 +166,22 @@ def _middleware_rows_cte() -> str:
       ``_observe_middleware``'s failures are the wrapped node's ``ValueError``
       passing through.
 
-      ``raised_here`` separates them by asking whether what it wrapped failed
-      first: if a ``node.failure``, an ``llm.failure``, or (see
-      ``callee_failures`` below) a verifier's own ``middleware.failure`` in the
-      same session carries the same exception message at or before this event,
-      the exception came from inside and the middleware only sat in its path.
-      Checked against the guard decisions, which are authoritative: all 14
-      blocks on the store are also ``raised_here`` or carry
-      ``action = 'block'``, and no wrapper is.
+      ``raised_here`` separates them. ``middleware.failure`` records it at emit
+      time: the chain remembers the exceptions the wrapped call raised, and the
+      middleware raised its exception itself unless it is one of those.
     """
     return (
         _MIDDLEWARE_NAME_CTE
         + ","
-        + _NODE_SPAN_CTE
-        + ","
         + f"""
     mw_kinds AS (
-      SELECT parent_middleware_type_id           AS type_id,
+      SELECT CAST(parent_middleware_type_id AS VARCHAR) AS type_id,
              {_MIDDLEWARE_KIND_CASE}   AS kind,
              CASE WHEN BOOL_OR(spatial_parent_type = 'llm_and_middleware')
                   THEN {_BAND_LLM_LITERAL} ELSE {_BAND_NODE_LITERAL} END   AS band
       FROM middleware
       WHERE parent_middleware_type_id IS NOT NULL
       GROUP BY parent_middleware_type_id
-    ),
-    mw_llm_nodes AS (
-      SELECT scope_id,
-             parent_llm_invoke_id                AS llm_invoke_id,
-             ANY_VALUE(spatial_parent_node_id)   AS node_id
-      FROM llm
-      WHERE event_type IN ('llm.invocation', 'llm.response', 'llm.failure')
-        AND parent_llm_invoke_id IS NOT NULL
-        AND spatial_parent_node_id IS NOT NULL
-      GROUP BY scope_id, parent_llm_invoke_id
-    ),
-    -- What the middleware wrapped, when that failed, and with which exception.
-    -- Only the message is compared: the same exception object is re-reported at
-    -- each layer, so identity is the message plus the session plus the ordering.
-    --
-    -- A verifier's own failure counts too: its node never ran, so there is no
-    -- node/llm failure to inherit otherwise. `invoke_id` keeps it from also
-    -- excusing itself.
-    callee_failures AS (
-      SELECT scope_id, timestamp, exception_message, NULL AS invoke_id
-      FROM node
-      WHERE event_type = 'node.failure' AND exception_message IS NOT NULL
-      UNION ALL
-      SELECT scope_id, timestamp, exception_message, NULL AS invoke_id
-      FROM llm
-      WHERE event_type = 'llm.failure' AND exception_message IS NOT NULL
-      UNION ALL
-      SELECT f.scope_id, f.timestamp, f.exception_message,
-             f.parent_middleware_invoke_id AS invoke_id
-      FROM middleware f
-      WHERE f.event_type = 'middleware.failure'
-        AND EXISTS (
-          SELECT 1 FROM middleware d
-          WHERE d.scope_id = f.scope_id
-            AND d.parent_middleware_invoke_id = f.parent_middleware_invoke_id
-            AND d.event_type LIKE 'middleware.verifier.%'
-        )
     ),
     mw_events AS (
       SELECT ev.event_id,
@@ -251,7 +191,6 @@ def _middleware_rows_cte() -> str:
              ev.parent_middleware_type_id,
              ev.parent_middleware_invoke_id,
              ev.spatial_parent_node_id,
-             ev.spatial_parent_llm_invoke_id,
              -- Verifier decisions ('accept'/'decline' + `overridden`) are
              -- normalized onto the guard vocabulary ('allow'/'transform'/'block')
              -- here, so every downstream aggregate reads one vocabulary.
@@ -265,22 +204,16 @@ def _middleware_rows_cte() -> str:
              ev.decision->>'reason'         AS reason,
              ev.event_type LIKE '%.failure' AS is_failure,
              ev.exception_message,
-             ev.exception_name
+             ev.exception_name,
+             -- a guard's or verifier's own .failure wraps only its own code
+             -- (guardrails/llm/concrete.py, post_llm.py), so it is always raised
+             -- there; recheck this if those emitters start wrapping the call
+             CASE WHEN ev.event_type = 'middleware.failure'
+                  THEN ev.raised_here IS TRUE
+                  ELSE ev.event_type LIKE '%.failure'
+             END                            AS raised_here
       FROM middleware ev
       WHERE ev.parent_middleware_type_id IS NOT NULL
-    ),
-    -- The innermost node invocation open when the event fired, for the events that
-    -- name no node and whose LLM invocation produced no `llm.*` to hop through.
-    mw_enclosing AS (
-      SELECT e.event_id,
-             s.node_id,
-             ROW_NUMBER() OVER (PARTITION BY e.event_id ORDER BY s.opened_at DESC) AS depth
-      FROM mw_events e
-      JOIN node_spans s
-        ON s.scope_id = e.scope_id
-       AND e.timestamp >= s.opened_at
-       AND (s.closed_at IS NULL OR e.timestamp <= s.closed_at)
-      WHERE e.spatial_parent_node_id IS NULL
     ),
     m AS (
       SELECT ev.event_id,
@@ -293,35 +226,21 @@ def _middleware_rows_cte() -> str:
              -- is a per-process UUID, so the session is what makes it unique.
              ev.scope_id || '|' ||
                CAST(ev.parent_middleware_invoke_id AS VARCHAR)   AS invocation_key,
-             COALESCE(nm.middleware_name,
-                      'middleware ' || SUBSTR(CAST(ev.parent_middleware_type_id
-                                                   AS VARCHAR), 1, 8))
-                                                               AS middleware_name,
+             nm.middleware_name,
              COALESCE(kd.kind, {_KIND_NODE_WRAPPER_LITERAL})   AS kind,
              COALESCE(kd.band, {_BAND_NODE_LITERAL})           AS band,
-             COALESCE(ev.spatial_parent_node_id,
-                      ln.node_id,
-                      en.node_id)                              AS node_id,
+             ev.spatial_parent_node_id                         AS node_id,
              ev.action,
              ev.reason,
              ev.is_failure,
              ev.exception_message,
-             -- It raised: it failed, and nothing it wrapped had already failed
-             -- with the same exception.
-             ev.is_failure AND NOT EXISTS (
-               SELECT 1 FROM callee_failures cf
-               WHERE cf.scope_id = ev.scope_id
-                 AND cf.exception_message IS NOT DISTINCT FROM ev.exception_message
-                 AND cf.timestamp <= ev.timestamp
-                 AND cf.invoke_id IS DISTINCT FROM ev.parent_middleware_invoke_id
-             )                                                 AS raised_here
+             ev.raised_here
       FROM mw_events ev
-      LEFT JOIN mw_llm_nodes ln
-        ON ln.scope_id = ev.scope_id
-       AND ln.llm_invoke_id = ev.spatial_parent_llm_invoke_id
-      LEFT JOIN mw_enclosing en ON en.event_id = ev.event_id AND en.depth = 1
-      LEFT JOIN mw_names nm ON nm.type_id = ev.parent_middleware_type_id
-      LEFT JOIN mw_kinds kd ON kd.type_id = ev.parent_middleware_type_id
+      LEFT JOIN mw_names nm
+        ON nm.scope_id = ev.scope_id
+       AND nm.type_id = CAST(ev.parent_middleware_type_id AS VARCHAR)
+      LEFT JOIN mw_kinds kd
+        ON kd.type_id = CAST(ev.parent_middleware_type_id AS VARCHAR)
     )"""
     )
 
@@ -434,7 +353,7 @@ def _middleware_filters(
         params.extend(flow_names)
     if not include_internal:
         predicates.append(
-            f"m.middleware_name NOT IN ({', '.join('?' for _ in _INTERNAL_MIDDLEWARE_NAMES)})"
+            f"COALESCE(m.middleware_name, '') NOT IN ({', '.join('?' for _ in _INTERNAL_MIDDLEWARE_NAMES)})"
         )
         params.extend(_INTERNAL_MIDDLEWARE_NAMES)
 
@@ -580,7 +499,7 @@ def list_middleware_filter_options(
     internal_clause = (
         ""
         if include_internal
-        else " WHERE middleware_name NOT IN ("
+        else " WHERE COALESCE(middleware_name, '') NOT IN ("
         + ", ".join("?" for _ in _INTERNAL_MIDDLEWARE_NAMES)
         + ")"
     )
@@ -620,7 +539,9 @@ def list_middleware_filter_options(
         key=lambda k: kind_order.index(k) if k in kind_order else len(kind_order),
     )
     return {
-        "middleware_names": sorted({r["middleware_name"] for r in group_rows}),
+        "middleware_names": sorted(
+            {r["middleware_name"] for r in group_rows if r["middleware_name"]}
+        ),
         "kinds": kinds,
         "bands": sorted({r["band"] for r in group_rows if r["band"]}),
         "flow_names": [r["flow_name"] for r in flow_rows],
@@ -688,7 +609,7 @@ def list_middleware_by_session(
            MIN(m.timestamp)                                          AS first_at
     FROM m
     WHERE {_in_clause("m.session_id", ids)}
-      AND m.middleware_name NOT IN
+      AND COALESCE(m.middleware_name, '') NOT IN
           ({", ".join("?" for _ in _INTERNAL_MIDDLEWARE_NAMES)})
     GROUP BY m.session_id, m.middleware_name, m.kind, m.band
     ORDER BY m.session_id, first_at ASC

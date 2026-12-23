@@ -85,6 +85,7 @@ class LLMAndMiddlewareSpatialParent(SpatialParent):
     type: Literal[SpatialType.LLM_AND_MIDDLEWARE] = field(
         init=False, default=SpatialType.LLM_AND_MIDDLEWARE
     )
+    node_id: str
     llm_invoke_id: str
     middleware_invoke_id: str | None
 

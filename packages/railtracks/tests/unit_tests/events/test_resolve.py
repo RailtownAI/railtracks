@@ -261,7 +261,7 @@ def test_outermost_model_middleware_anchors_on_its_llm_call():
     # mm1 sits directly on the open LLM call, below any node body.
     scope = chain((N, "A"), (NB, "A"), (LLM, "l", "llm-type"), (MW, "mm1", "mw-type"))
     assert middleware_spatial_parent(scope) == LLMAndMiddlewareSpatialParent(
-        llm_invoke_id="l", middleware_invoke_id=None
+        node_id="A", llm_invoke_id="l", middleware_invoke_id=None
     )
 
 
@@ -274,8 +274,34 @@ def test_nested_model_middleware_anchors_on_llm_and_captures_its_wrapper():
         (MW, "mm2", "mw-type"),
     )
     assert middleware_spatial_parent(scope) == LLMAndMiddlewareSpatialParent(
-        llm_invoke_id="l", middleware_invoke_id="mm1"
+        node_id="A", llm_invoke_id="l", middleware_invoke_id="mm1"
     )
+
+
+def test_model_middleware_records_the_node_under_the_llm_call():
+    # the node sits under the model call, past any middleware wrapping the node
+    scope = chain(
+        (N, "A"),
+        (MW, "nm", "node-mw"),
+        (NB, "A"),
+        (LLM, "l", "llm-type"),
+        (MW, "mm1", "mw-type"),
+    )
+    assert middleware_spatial_parent(scope) == LLMAndMiddlewareSpatialParent(
+        node_id="A", llm_invoke_id="l", middleware_invoke_id=None
+    )
+
+
+def test_model_middleware_records_the_innermost_node():
+    scope = chain(
+        (N, "outer"),
+        (NB, "outer"),
+        (N, "inner"),
+        (NB, "inner"),
+        (LLM, "l", "llm-type"),
+        (MW, "mm1", "mw-type"),
+    )
+    assert middleware_spatial_parent(scope).node_id == "inner"
 
 
 def test_middleware_spatial_parent_blindly_skips_the_top_entry():
@@ -335,7 +361,7 @@ def test_regular_middleware_spatial_parent_raises_on_llm_anchored_result():
 def test_model_middleware_spatial_parent_returns_llm_anchored_result():
     scope = chain((N, "A"), (NB, "A"), (LLM, "l", "llm-type"), (MW, "mm1", "mw-type"))
     assert model_middleware_spatial_parent(scope) == LLMAndMiddlewareSpatialParent(
-        llm_invoke_id="l", middleware_invoke_id=None
+        node_id="A", llm_invoke_id="l", middleware_invoke_id=None
     )
 
 
@@ -370,7 +396,7 @@ class TestContextSpatialParent:
     def test_model_middleware_anchors_on_the_llm_call(self):
         scope = chain((N, "n1"), (NB, "n1"), (LLM, "llm1", "gpt"), (MW, "mw1", "G"))
         assert context_spatial_parent(scope) == LLMAndMiddlewareSpatialParent(
-            llm_invoke_id="llm1", middleware_invoke_id="mw1"
+            node_id="n1", llm_invoke_id="llm1", middleware_invoke_id="mw1"
         )
 
     def test_nested_node_stops_at_the_inner_one(self):

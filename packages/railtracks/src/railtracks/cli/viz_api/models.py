@@ -216,8 +216,8 @@ class MiddlewareOutcome(str, Enum):
     neither blocked nor transformed: it sat in the path. Calling that ``BLOCKED``
     would put a red marker on every layer of every failed run.
 
-    The two are told apart by whether what the middleware wrapped failed first —
-    see ``raised_here`` in :func:`queries._middleware_rows_cte`.
+    The two are told apart by the ``raised_here`` flag each ``middleware.failure``
+    records — see :func:`queries._middleware_rows_cte`.
 
     ``TRANSFORMED`` still comes from a decision alone. A wrapper's effect on what
     it passed through is recorded nowhere in the stream, so claiming one would be
@@ -311,7 +311,8 @@ class SessionMiddleware(BaseModel):
     unless explicitly asked for — see :func:`queries._middleware_rows_cte`.
     """
 
-    middleware_name: str
+    #: Null when the session never recorded the middleware's creation.
+    middleware_name: str | None
     kind: MiddlewareKind
     band: MiddlewareBand
     #: Worst outcome this middleware produced in this session.
@@ -838,7 +839,8 @@ class MiddlewareSummary(BaseModel):
     which is the log's job rather than this one's.
     """
 
-    middleware_name: str
+    #: Null when the session never recorded the middleware's creation.
+    middleware_name: str | None
     kind: MiddlewareKind
     band: MiddlewareBand
     #: Times this middleware ran across everything matching the filters.

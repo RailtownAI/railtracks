@@ -29,12 +29,23 @@ def _scoped(
     inner: Callable[_P, Awaitable[_R]],
     get_scope_manager: Callable[[], ScopeManager],
 ):
-    wrapped = m.wrap(inner)
     middleware_type_id = m.type_id
 
     async def scoped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         # we need to ensure that the middleware creation event is sent
         await m.start_creation_task()
+
+        # per call, so concurrent runs of this layer can't see each other's exceptions
+        from_inner: list[Exception] = []
+
+        async def tracked_inner(*a: _P.args, **kw: _P.kwargs) -> _R:
+            try:
+                return await inner(*a, **kw)
+            except Exception as e:
+                from_inner.append(e)
+                raise
+
+        wrapped = m.wrap(tracked_inner)
 
         with get_scope_manager().enter_middleware(
             middleware_type_id,
@@ -46,7 +57,9 @@ def _scoped(
                 result = await wrapped(*args, **kwargs)
 
             except Exception as e:
-                event = MiddlewareFailureEvent.from_exception(e)
+                event = MiddlewareFailureEvent.from_exception(
+                    e, raised_here=not any(e is seen for seen in from_inner)
+                )
                 await emit(event)
                 raise e
 

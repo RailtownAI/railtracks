@@ -10,7 +10,11 @@ with each middleware in ``reversed()`` order, so **index 0 is the outermost laye
 "before" code runs first and its "after" code runs last.
 """
 
+import asyncio
+
 import pytest
+import railtracks.middleware.chain as chain_module
+from railtracks.events.middleware import MiddlewareFailureEvent
 from railtracks.middleware import Middleware, wrap_node
 from railtracks.middleware.chain import MiddlewareChain
 
@@ -194,3 +198,81 @@ class TestMiddlewareChain:
         chain = MiddlewareChain(original)
         chain.add_middleware(m)
         assert original == [m]
+
+
+class TestMiddlewareFailureRaisedHere:
+    @pytest.fixture
+    def failures(self, monkeypatch) -> list[MiddlewareFailureEvent]:
+        recorded: list[MiddlewareFailureEvent] = []
+
+        async def record(event):
+            if isinstance(event, MiddlewareFailureEvent):
+                recorded.append(event)
+
+        monkeypatch.setattr(chain_module, "emit", record)
+        return recorded
+
+    async def test_passthrough_layer_did_not_raise(self, failures):
+        @wrap_node
+        async def outer_audit(call, *args, **kwargs):
+            return await call(*args, **kwargs)
+
+        @wrap_node
+        async def policy_block(call, *args, **kwargs):
+            raise PermissionError("blocked by policy")
+
+        async def core():
+            raise AssertionError("core should not run")
+
+        with pytest.raises(PermissionError):
+            await MiddlewareChain([outer_audit, policy_block]).run(core)
+
+        assert [f.raised_here for f in failures] == [True, False]
+
+    async def test_exception_from_the_core_passes_through(self, failures):
+        @wrap_node
+        async def passthrough(call, *args, **kwargs):
+            return await call(*args, **kwargs)
+
+        async def core():
+            raise ValueError("boom")
+
+        with pytest.raises(ValueError):
+            await MiddlewareChain([passthrough]).run(core)
+
+        assert [f.raised_here for f in failures] == [False]
+
+    async def test_new_exception_with_the_same_message_is_raised_here(self, failures):
+        @wrap_node
+        async def own_timeout(call, *args, **kwargs):
+            try:
+                return await call(*args, **kwargs)
+            except TimeoutError:
+                raise TimeoutError("timed out") from None
+
+        async def core():
+            raise TimeoutError("timed out")
+
+        with pytest.raises(TimeoutError):
+            await MiddlewareChain([own_timeout]).run(core)
+
+        assert [f.raised_here for f in failures] == [True]
+
+    async def test_concurrent_calls_track_their_own_exceptions(self, failures):
+        @wrap_node
+        async def raises_on_odd(call, x):
+            if x % 2:
+                raise ValueError("same")
+            return await call(x)
+
+        async def core(x):
+            await asyncio.sleep(0)
+            raise ValueError("same")
+
+        chain = MiddlewareChain([raises_on_odd])
+        results = await asyncio.gather(
+            chain.run(core, 1), chain.run(core, 2), return_exceptions=True
+        )
+
+        assert all(isinstance(r, ValueError) for r in results)
+        assert sorted(f.raised_here for f in failures) == [False, True]
