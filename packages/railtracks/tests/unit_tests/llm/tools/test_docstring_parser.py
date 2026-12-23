@@ -52,6 +52,19 @@ class TestExtractMainDescription:
         """
         assert extract_main_description(docstring) == "This is the main description."
 
+    def test_prose_line_ending_in_colon_is_kept(self):
+        """Only a section name ends the description, not the lead-in to a list."""
+        description = "Create a ticket.\n\nPriority must be one of:\n- low\n- high\n\nNever retry."
+        docstring = f"{description}\n\nArgs:\n    priority: The priority.\n"
+        assert extract_main_description(docstring) == description
+
+    @pytest.mark.parametrize(
+        "header", ["Returns", "returns", "Example", "Example:", "Note", "Tip"]
+    )
+    def test_section_name_still_ends_description(self, header):
+        docstring = f"Do.\n\n{header}:\n    Something.\n"
+        assert extract_main_description(docstring) == "Do."
+
 
 class TestExtractArgsSection:
     """Tests for the extract_args_section function."""
