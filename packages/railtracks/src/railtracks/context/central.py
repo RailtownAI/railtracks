@@ -275,6 +275,7 @@ def restore_scope(scope: ScopeLink[ScopeEntry] | None, run_id: str | None):
         flow_id=ctx.session_context.flow_id,
         session_name=ctx.session_context.session_name,
         registered_middleware=ctx.session_context.registered_middleware,
+        registered_llms=ctx.session_context.registered_llms,
     )
     new_ctx = RunnerContextVars(
         session_context=new_session_context,
@@ -304,6 +305,26 @@ def claim_middleware_registration(middleware_type_id: str) -> bool:
     if middleware_type_id in registered:
         return False
     registered.add(middleware_type_id)
+    return True
+
+
+def claim_llm_registration(llm_id: str) -> bool:
+    """Record that a model is announcing itself in the active session.
+
+    Args:
+        llm_id: The ``id`` of the model about to emit its creation event.
+
+    Returns:
+        True the first time the id is claimed in this session. False after that, and
+        outside a session, where there is no observer to announce it to.
+    """
+    context = runner_context.get()
+    if context is None:
+        return False
+    registered = context.session_context.registered_llms
+    if llm_id in registered:
+        return False
+    registered.add(llm_id)
     return True
 
 
