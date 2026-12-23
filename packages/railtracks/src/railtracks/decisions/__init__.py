@@ -12,6 +12,7 @@ __all__ = [
     "DecisionModel",
     "DecisionResponse",
     "DecisionSchema",
+    "GeminiDecisions",
     "OpenAIDecisions",
     "OpenRouterDecisions",
     "Predicate",
@@ -32,7 +33,12 @@ from ._exceptions import (
     SchemaDefinitionError,
 )
 from .model import DecisionModel
-from .providers import OpenAIDecisions, OpenRouterDecisions, TypeSafeDecisions
+from .providers import (
+    GeminiDecisions,
+    OpenAIDecisions,
+    OpenRouterDecisions,
+    TypeSafeDecisions,
+)
 from .response import DecisionResponse
 from .schema import (
     Choice,

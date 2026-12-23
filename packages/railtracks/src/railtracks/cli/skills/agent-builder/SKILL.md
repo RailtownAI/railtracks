@@ -118,6 +118,7 @@ team = rt.decisions.Choice(
 schema = rt.decisions.DecisionSchema(predicate=[is_urgent], choice=[team])
 
 # or OpenRouterDecisions("typesafe/jev-1.13") / OpenAIDecisions("gpt-6-luna")
+#    / GeminiDecisions("gemini-decision-1")
 Triage = rt.decision_node(
     "Triage", model=rt.decisions.TypeSafeDecisions("jev-latest"), schema=schema
 )

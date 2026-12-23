@@ -32,6 +32,9 @@ jev_on_openrouter = rt.decisions.OpenRouterDecisions(model_name="typesafe/jev-1.
 
 # reads OPENAI_API_KEY
 luna = rt.decisions.OpenAIDecisions(model_name="gpt-6-luna")
+
+# reads GEMINI_API_KEY, then GOOGLE_API_KEY
+gemini = rt.decisions.GeminiDecisions(model_name="gemini-decision-1")
 # --8<-- [end: models]
 
 # --8<-- [start: model_options]

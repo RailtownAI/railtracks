@@ -106,8 +106,10 @@ async def node_calls() -> None:
 async def other_providers() -> None:
     openrouter = rt.decisions.OpenRouterDecisions("typesafe/jev-1.13")
     luna = rt.decisions.OpenAIDecisions("gpt-6-luna")
+    gemini = rt.decisions.GeminiDecisions("gemini-decision-1")
     assert_type(await openrouter.aask("x", triage), DecisionResponse)
     assert_type(await luna.aask("x", triage), DecisionResponse)
+    assert_type(await gemini.aask("x", triage), DecisionResponse)
 
 
 def not_a_schema() -> None:
