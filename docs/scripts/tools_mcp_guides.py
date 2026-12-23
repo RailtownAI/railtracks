@@ -19,7 +19,7 @@ tools = server.tools
 import railtracks as rt
 
 GitHubAgent = rt.agent_node(
-    # tool_nodes={*tools},    # Uncomment this line to use the tools
+    # tool_nodes=[*tools],    # Uncomment this line to use the tools
     system_message="""You are a GitHub Copilot agent that can interact with GitHub repositories.""",
     llm=rt.llm.OpenAILLM("gpt-6-luna"),
 )
@@ -63,7 +63,7 @@ tools = server.tools
 # --8<-- [start: notion_call]
 import railtracks as rt
 NotionAgent = rt.agent_node(
-    # tool_nodes={*tools},    # Uncomment this line to use the tools
+    # tool_nodes=[*tools],    # Uncomment this line to use the tools
     system_message="""You are a master Notion page designer. You love creating beautiful
      and well-structured Notion pages and make sure that everything is correctly formatted.""",
     llm=rt.llm.OpenAILLM("gpt-6-luna"),
@@ -106,7 +106,7 @@ def execute_code(code: str) -> str:
 
 
 CodeAgent = rt.agent_node(
-    tool_nodes={execute_code},
+    tool_nodes=[execute_code],
     system_message="""You are a master python programmer. To execute code, you have access to a sandboxed Python environment.
     You can execute code in it using run_in_sandbox.
     You can only see the output of the code if it is printed to stdout or stderr, so anything you want to see must be printed.
@@ -152,7 +152,7 @@ import platform
 import railtracks as rt
 
 BashAgent = rt.agent_node(
-    tool_nodes={bash_tool},
+    tool_nodes=[bash_tool],
     system_message=f"You are a useful helper that can run local shell commands. "
                    f"You are on a {platform.system()} machine. Use appropriate shell commands to answer the user's questions.",
     llm=rt.llm.OpenAILLM("gpt-6-luna"),
@@ -195,7 +195,7 @@ tools = server.tools
 import railtracks as rt
 
 SlackAgent = rt.agent_node(
-    # tool_nodes={*tools},    # Uncomment this line to use the tools
+    # tool_nodes=[*tools],    # Uncomment this line to use the tools
     system_message="""You are a Slack agent that can interact with Slack channels.""",
     llm=rt.llm.OpenAILLM("gpt-6-luna"),
 )
@@ -270,7 +270,7 @@ tools = fetch_mcp_tools + [google_search]
 
 # Create the agent with search capabilities
 WebSearchAgent = rt.agent_node(
-    # tool_nodes={*tools},    # Uncomment this line to use the tools
+    # tool_nodes=[*tools],    # Uncomment this line to use the tools
     system_message="""You are an information gathering agent that can search the web.""",
     llm=rt.llm.OpenAILLM("gpt-6-luna"),
 )

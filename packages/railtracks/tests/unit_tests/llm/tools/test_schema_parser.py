@@ -247,6 +247,23 @@ class TestParseJsonSchemaToParameter:
 class TestParseModelProperties:
     """Tests for the parse_model_properties function."""
 
+    def test_nested_model_properties_keep_the_schema_order(self):
+        names = [f"field_{i}" for i in range(12)]
+        schema = {
+            "properties": {"inner": {"$ref": "#/$defs/Inner"}},
+            "$defs": {
+                "Inner": {
+                    "type": "object",
+                    "properties": {n: {"type": "string"} for n in names},
+                }
+            },
+        }
+
+        (inner,) = parse_model_properties(schema)
+
+        assert isinstance(inner, ObjectParameter)
+        assert [p.name for p in inner.properties] == names
+
     def test_simple_schema(self):
         """Test parsing a simple output_schema with basic properties."""
         schema = {

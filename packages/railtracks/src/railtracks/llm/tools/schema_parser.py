@@ -1,5 +1,3 @@
-from typing import Set
-
 from .parameters import (
     ArrayParameter,
     ObjectParameter,
@@ -358,9 +356,9 @@ def _parse_model_defs(defs: dict) -> dict:
     nested_models = {}
     for def_name, def_schema in defs.items():
         nested_required = def_schema.get("required", [])
-        nested_props: Set[Parameter] = set()
+        nested_props: list[Parameter] = []
         for prop_name, prop_schema in def_schema.get("properties", {}).items():
-            nested_props.add(
+            nested_props.append(
                 parse_json_schema_to_parameter(
                     prop_name, prop_schema, prop_name in nested_required
                 )

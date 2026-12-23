@@ -95,7 +95,7 @@ The CLI ships inside the SDK at `packages/railtracks/src/railtracks/cli/`:
 ```bash
 railtracks init          # create .railtracks/ and download the visualizer UI
 railtracks update        # update the visualizer UI
-railtracks viz --beta    # start the current visualizer server, blocking (requires railtracks[visual]); plain `viz` serves the legacy UI
+railtracks viz           # start the visualizer server on port 3031, blocking (requires railtracks[visual]); `--port N` moves the project's data to port N and shares the UI on 3031, `--legacy` serves the legacy (v1) UI on 3030
 railtracks add --list    # list the bundled coding-assistant skills
 railtracks add claude:agent-builder    # install a bundled skill for an assistant
 railtracks agents-md     # upsert the managed Railtracks block into AGENTS.md and import it from CLAUDE.md

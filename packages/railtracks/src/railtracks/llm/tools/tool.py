@@ -349,11 +349,11 @@ class Tool:
             raise ToolCreationError(
                 f"Tool {tool.name!r}: invalid input schema: {e!r}"
             ) from e
-        param_objs = set()
+        param_objs: list[Parameter] = []
         for name, prop in properties.items():
             required = name in required_fields
             try:
-                param_objs.add(parse_json_schema_to_parameter(name, prop, required))
+                param_objs.append(parse_json_schema_to_parameter(name, prop, required))
             except (ValueError, TypeError, KeyError, AttributeError) as e:
                 raise ToolCreationError(
                     f"Tool {tool.name!r}: failed to parse schema for parameter "
