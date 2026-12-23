@@ -8,9 +8,6 @@ from ._provider_wrapper import ProviderLLMWrapper
 class GeminiLLM(ProviderLLMWrapper):
     # litellm's Gemini transform sends every modality as inline data or a file URI.
     _ACCEPTED_MODALITIES = frozenset(get_args(Modality))
-    # litellm puts image and PDF parts of a tool result in its function response;
-    # it drops audio there, so audio goes in a user message.
-    _TOOL_RESULT_MODALITIES = frozenset({"image", "document"})
 
     def full_model_name(self, model_name: str) -> str:
         # for gemini models through litellm, we need 'gemini/{model_name}' format, but we do this after the checks in ProiLLMWrapper init

@@ -631,7 +631,9 @@ def content_text(content: object) -> str:
     return _TEXT_SEPARATOR.join(part for part in parts if isinstance(part, str))
 
 
-def _record_parts(parts: Sequence[ContentPart], media: MediaSink | None) -> list[Any]:
+def _record_parts(
+    parts: Sequence[ContentPart], media: MediaSink | None
+) -> list[dict[str, Any] | ToolCall]:
     """Describe parts for the event record, in order: text parts, media parts and tool calls."""
     return [
         part.to_event_record(media)

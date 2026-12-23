@@ -224,7 +224,9 @@ async def run_tools(
     message_history.extend(tool_messages)
 
 
-async def invoke_tools(tool_calls: list[ToolCall], tool_nodes: list[type[Node]]):
+async def invoke_tools(
+    tool_calls: list[ToolCall], tool_nodes: list[type[Node]]
+) -> list[ToolMessage]:
     contracts = []
 
     for tool_call in tool_calls:
