@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 from litellm.types.utils import ModelResponse
-from railtracks.llm import AnthropicLLM, GeminiLLM, OpenAILLM
+from railtracks.llm import AnthropicLLM, AzureAILLM, GeminiLLM, OpenAILLM
 from railtracks.llm.content import ToolCall
 from railtracks.llm.history import MessageHistory
 from railtracks.llm.message import (
@@ -22,6 +22,10 @@ from railtracks.llm.models._model_exception_base import AttachmentNotSupportedEr
 _IMAGE = Attachment.from_bytes(b"\x89PNG\r\n\x1a\n" + bytes(32), filename="chart.png")
 _PDF = Attachment.from_bytes(b"%PDF-1.4\n%%EOF", filename="report.pdf")
 _AUDIO = Attachment.from_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(24))
+
+
+def _accept_all(attachment: Attachment) -> bool:
+    return True
 
 
 def _history(*results: ToolMessage) -> MessageHistory:
@@ -52,7 +56,7 @@ class TestMoveToolMedia:
     def test_history_without_tool_media_is_unchanged(self):
         history = _history(ToolMessage("18C", tool_call_id="c1", name="weather"))
 
-        assert _move_tool_media(history, frozenset()) == list(history)
+        assert _move_tool_media(history, frozenset(), _accept_all) == list(history)
 
     def test_media_moves_after_the_whole_run_of_tool_results(self):
         history = _history(
@@ -61,7 +65,7 @@ class TestMoveToolMedia:
             ToolMessage(_PDF, tool_call_id="c3", name="report"),
         )
 
-        sent = _move_tool_media(history, frozenset())
+        sent = _move_tool_media(history, frozenset(), _accept_all)
 
         roles = [m.role.value for m in sent]
         assert roles == ["user", "assistant", "tool", "tool", "tool", "user", "user"]
@@ -82,7 +86,7 @@ class TestMoveToolMedia:
             ToolMessage([_IMAGE, _AUDIO], tool_call_id="c1", name="clip")
         )
 
-        sent = _move_tool_media(history, frozenset({"image", "document"}))
+        sent = _move_tool_media(history, frozenset({"image", "document"}), _accept_all)
 
         assert sent[2].content == [_IMAGE, "[audio attached below]"]
         assert sent[3].content == [_TOOL_MEDIA_NOTE, "From clip:", _AUDIO]
@@ -98,7 +102,7 @@ class TestMoveToolMedia:
             ]
         )
 
-        sent = _move_tool_media(history, frozenset())
+        sent = _move_tool_media(history, frozenset(), _accept_all)
 
         assert [m.role.value for m in sent] == ["user", "assistant", "tool", "user"]
 
@@ -146,8 +150,44 @@ class TestProviderWire:
         assert sent[2]["content"] == "[audio attached below]"
         assert sent[3]["content"][-1]["type"] == "input_audio"
 
-    def test_a_tool_result_a_provider_cannot_take_fails_before_the_call(self):
+    @pytest.mark.parametrize(
+        ("llm", "media", "label"),
+        [
+            (AnthropicLLM("claude-sonnet-4-6"), _AUDIO, "audio"),
+            (OpenAILLM("gpt-4o"), _AUDIO, "audio"),
+            (OpenAILLM("o3-mini"), _IMAGE, "chart.png"),
+            (OpenAILLM("gpt-3.5-turbo"), _PDF, "report.pdf"),
+        ],
+    )
+    def test_tool_media_a_model_cannot_take_becomes_a_note(self, llm, media, label):
+        history = _history(
+            ToolMessage(["Here:", media], tool_call_id="c1", name="clip")
+        )
+
+        sent = _sent(llm, history)
+
+        assert [m["role"] for m in sent] == ["user", "assistant", "tool", "user"]
+        assert sent[2]["content"] == (
+            f"Here:\n[{label} not shown: this model does not accept "
+            f"{media.modality} input]"
+        )
+
+    def test_a_model_that_takes_audio_is_sent_a_tools_audio(self):
         history = _history(ToolMessage(_AUDIO, tool_call_id="c1", name="clip"))
 
+        sent = _sent(OpenAILLM("gpt-audio"), history)
+
+        assert sent[3]["content"][-1]["type"] == "input_audio"
+
+    def test_a_model_missing_from_the_catalog_is_sent_tool_media(self):
+        llm = AzureAILLM("azure/my-own-deployment")
+        history = _history(ToolMessage(_IMAGE, tool_call_id="c1", name="chart"))
+
+        assert _sent(llm, history)[3]["content"][-1]["type"] == "image_url"
+
+    def test_a_users_attachment_a_model_cannot_take_still_raises(self):
         with pytest.raises(AttachmentNotSupportedError):
-            _sent(AnthropicLLM("claude-sonnet-4-6"), history)
+            _sent(
+                AnthropicLLM("claude-sonnet-4-6"),
+                MessageHistory([UserMessage(["Listen.", _AUDIO])]),
+            )

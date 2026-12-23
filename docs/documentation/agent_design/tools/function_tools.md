@@ -73,9 +73,9 @@ def sales_chart(quarter: str) -> list[str | rt.llm.Attachment]:
     return [f"Sales for {quarter}:", chart]
 ```
 
-Any other return value reaches the model as its text, as before, so a list of strings still arrives as one string. An [agent used as a tool](agents_as_tools.md) passes the attachments in its reply up the same way.
+In a list that holds an attachment, an item of any other type, such as a number, is sent as its text. Any other return value reaches the model as its text, as before, so a list of strings still arrives as one string. An [agent used as a tool](agents_as_tools.md) passes the attachments in its reply up the same way.
 
-Anthropic and Gemini models get images and PDFs inside the tool result. Any other media, and all media on providers that take only text there such as OpenAI, goes in a user message right after the tool results, which says it came from the tools, and each result keeps a note in its place. Media a model cannot take at all fails before the call, as a user's attachment does: the model raises `AttachmentNotSupportedError` (or `ValueError` when the model's catalog entry lacks PDF input), which an agent surfaces as `LLMError`.
+Anthropic and Gemini models get images and PDFs inside the tool result. Any other media, and all media on providers that take only text there such as OpenAI, goes in a user message right after the tool results, which says it came from the tools, and each result keeps a note in its place. Media the model cannot take at all, such as audio for a Claude model, is replaced by a note in the tool result, such as `[voicemail.wav not shown: this model does not accept audio input]`, and the run carries on with the rest of the result. This differs from an attachment on a user message, which raises an error, because the user chose to send it. A model missing from litellm's catalog, such as a custom deployment, is sent any media its provider takes.
 
 ## Supported docstring styles
 

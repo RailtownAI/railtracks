@@ -27,7 +27,7 @@ class _Answer(BaseModel):
         (None, ["None"]),
         (["Ada", "Grace"], ["['Ada', 'Grace']"]),
         ([], ["[]"]),
-        ([_IMAGE, 3], [str([_IMAGE, 3])]),
+        ([_IMAGE, 3, None], [_IMAGE, "3", "None"]),
     ],
 )
 def test_tool_result_content(result, content):

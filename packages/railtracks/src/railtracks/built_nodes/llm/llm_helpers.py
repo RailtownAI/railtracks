@@ -249,10 +249,10 @@ async def invoke_tools(tool_calls: list[ToolCall], tool_nodes: list[type[Node]])
 def tool_result_content(result: object) -> list[UserPart]:
     """Turn what a tool returned into the content of its `ToolMessage`.
 
-    An `Attachment`, or a list of text and attachments holding at least one attachment,
-    is kept as parts so the model sees the media. So is an agent's reply that holds
-    attachments, so a sub-agent's media reaches the agent that called it. Anything else
-    becomes its `str`, as a tool result always has.
+    An `Attachment`, or a list holding at least one, is kept as parts so the model sees
+    the media; list items that are neither text nor attachments become their `str`. An
+    agent's reply that holds attachments is kept too, so a sub-agent's media reaches the
+    agent that called it. Anything else becomes its `str`, as a tool result always has.
 
     Args:
         result: The tool's return value.
@@ -266,12 +266,13 @@ def tool_result_content(result: object) -> list[UserPart]:
             return [part for part in content if isinstance(part, (str, Attachment))]
     elif isinstance(result, Attachment):
         return [result]
-    elif (
-        is_part_sequence(result)
-        and all(isinstance(part, (str, Attachment)) for part in result)
-        and any(isinstance(part, Attachment) for part in result)
+    elif is_part_sequence(result) and any(
+        isinstance(part, Attachment) for part in result
     ):
-        return cast(list[UserPart], list(result))
+        return [
+            part if isinstance(part, (str, Attachment)) else str(part)
+            for part in result
+        ]
     return [str(result)]
 
 

@@ -295,44 +295,75 @@ _TOOL_MEDIA_NOTE = (
 )
 
 
+# Reads litellm's catalog for a modality. Video and other files have no such flag.
+_CATALOG_SUPPORT: Dict[Modality, Callable[[str], bool]] = {
+    "image": litellm.supports_vision,
+    "audio": litellm.supports_audio_input,
+    "document": litellm.utils.supports_pdf_input,
+}
+
+
+def _split_tool_media(
+    message: ToolMessage,
+    kept: frozenset[Modality],
+    accepts: Callable[[Attachment], bool],
+) -> Tuple[List[UserPart], List[UserPart]]:
+    """Split a tool result into the parts that stay in it and the media to move out.
+
+    Moved media leaves a note in its place. So does media the model cannot take at all,
+    which is not sent, so the run goes on as it does when a tool raises.
+    """
+    parts: List[UserPart] = []
+    media: List[UserPart] = []
+    for part in message.content:
+        if not isinstance(part, Attachment):
+            parts.append(part)
+            continue
+        label = part.filename or part.modality
+        if not accepts(part):
+            parts.append(
+                f"[{label} not shown: this model does not accept {part.modality} input]"
+            )
+        elif part.modality in kept:
+            parts.append(part)
+        else:
+            media.append(part)
+            parts.append(f"[{label} attached below]")
+    return parts, media
+
+
 def _move_tool_media(
-    messages: Sequence[Message], kept: frozenset[Modality]
+    messages: Sequence[Message],
+    kept: frozenset[Modality],
+    accepts: Callable[[Attachment], bool],
 ) -> List[Message]:
     """Move tool-returned media a provider cannot take in a tool result into a user message.
 
     The user message goes after the run of tool results it came from, since strict
-    providers need every tool result right after the call that asked for it. Each moved
-    attachment leaves a note in its tool result.
+    providers need every tool result right after the call that asked for it.
 
     Args:
         messages: The history to send.
         kept: The modalities the provider takes inside a tool result.
+        accepts: Whether the model can be sent an attachment at all.
 
     Returns:
-        The history to send, unchanged when no tool result holds other media.
+        The history to send. Messages without tool media are passed through unchanged.
     """
     sent: List[Message] = []
     moved: List[UserPart] = []
     for message in messages:
-        if not isinstance(message, ToolMessage):
-            if moved:
-                sent.append(UserMessage([_TOOL_MEDIA_NOTE, *moved]))
-                moved = []
-            sent.append(message)
-            continue
-        parts: List[UserPart] = []
-        media: List[UserPart] = []
-        for part in message.content:
-            if isinstance(part, Attachment) and part.modality not in kept:
-                media.append(part)
-                parts.append(f"[{part.filename or part.modality} attached below]")
-            else:
-                parts.append(part)
-        if media:
-            moved += [f"From {message.name}:", *media]
-            message = ToolMessage(
-                parts, tool_call_id=message.tool_call_id, name=message.name
-            )
+        if isinstance(message, ToolMessage):
+            if message.attachments:
+                parts, media = _split_tool_media(message, kept, accepts)
+                if media:
+                    moved += [f"From {message.name}:", *media]
+                message = ToolMessage(
+                    parts, tool_call_id=message.tool_call_id, name=message.name
+                )
+        elif moved:
+            sent.append(UserMessage([_TOOL_MEDIA_NOTE, *moved]))
+            moved = []
         sent.append(message)
     if moved:
         sent.append(UserMessage([_TOOL_MEDIA_NOTE, *moved]))
@@ -836,7 +867,9 @@ class LiteLLMWrapper(ModelBase, ABC):
         start_time = time.time()
         litellm_messages = [
             self._to_litellm_message(m)
-            for m in _move_tool_media(messages, self._TOOL_RESULT_MODALITIES)
+            for m in _move_tool_media(
+                messages, self._TOOL_RESULT_MODALITIES, self._accepts_tool_media
+            )
         ]
         merged = self._base_completion_kwargs()
 
@@ -1519,6 +1552,22 @@ class LiteLLMWrapper(ModelBase, ABC):
                 "Use a PDF-capable model or render the PDF pages to images first."
             )
         return _CONTENT_PART_BUILDERS[modality](attachment)
+
+    def _accepts_tool_media(self, attachment: Attachment) -> bool:
+        """Return whether a tool-returned attachment can be sent to this model.
+
+        False when the provider does not take its modality, or litellm's catalog lists the
+        model without it. Models missing from the catalog get the benefit of the doubt.
+        """
+        modality = attachment.modality
+        if modality not in self._ACCEPTED_MODALITIES:
+            return False
+        supports = _CATALOG_SUPPORT.get(modality)
+        return (
+            supports is None
+            or not _model_in_litellm_catalog(self._model_name)
+            or supports(self._model_name)
+        )
 
     def _to_litellm_message(self, msg: Message) -> Dict[str, Any]:
         """
