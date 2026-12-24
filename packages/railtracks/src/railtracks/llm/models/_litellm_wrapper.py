@@ -708,6 +708,23 @@ class LiteLLMWrapper(ModelBase, ABC):
                 kwargs[name] = value
         return kwargs
 
+    def _origin(self) -> tuple[str, str | None]:
+        """The model and server a reply comes from."""
+        base_url = self._extra_completion_kwargs.get("base_url")
+        return self._model_name, str(base_url) if base_url else self.api_base
+
+    def _complete(self, params: Dict[str, Any]) -> CustomStreamWrapper | ModelResponse:
+        """Send one call to the provider. `params` holds every kwarg but the model."""
+        reasoning_effort = default_reasoning_effort_for_tools(
+            self._model_name,
+            params.get("reasoning_effort"),
+            has_tools="tools" in params,
+        )
+        if reasoning_effort is not None:
+            params["reasoning_effort"] = reasoning_effort
+        completion = litellm.completion(model=self._model_name, **params)
+        return cast("CustomStreamWrapper | ModelResponse", completion)
+
     @overload
     def _invoke(
         self,
@@ -788,25 +805,14 @@ class LiteLLMWrapper(ModelBase, ABC):
             litellm_tools = [_to_litellm_tool(t) for t in tools]
             merged["tools"] = litellm_tools
 
-        effective_reasoning_effort = default_reasoning_effort_for_tools(
-            self._model_name,
-            merged.get("reasoning_effort"),
-            has_tools=tools is not None,
-        )
-        if effective_reasoning_effort is not None:
-            merged["reasoning_effort"] = effective_reasoning_effort
-
         if stream:
             # Some providers (e.g. Anthropic) only emit a usage chunk when this is set;
             # litellm passes it through to every provider, so it is always safe to send.
             merged.setdefault("stream_options", {"include_usage": True})
 
         def completion_function():
-            return litellm.completion(
-                model=self._model_name,
-                messages=litellm_messages,
-                stream=stream,
-                **merged,
+            return self._complete(
+                {**merged, "messages": litellm_messages, "stream": stream}
             )
 
         completion = self._call_provider(completion_function)
@@ -1318,6 +1324,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         # Preserve the raw litellm message so that provider-specific metadata
         # (e.g. Gemini thought_signature) is round-tripped back verbatim.
         assistant_msg.raw_litellm_message = choice.message
+        assistant_msg.raw_litellm_origin = self._origin()
         return Response(message=assistant_msg, message_info=info)
 
     # ================ END Base Handlers ===============
@@ -1502,6 +1509,10 @@ class LiteLLMWrapper(ModelBase, ABC):
                     "audio",
                     "images",
                 }
+                origin = getattr(msg, "raw_litellm_origin", None)
+                if origin is not None and origin != self._origin():
+                    # Reasoning items are private to the model and server that wrote them.
+                    _standard_fields.add("reasoning_items")
                 raw_dict = (
                     raw
                     if isinstance(raw, dict)

@@ -185,7 +185,7 @@ async def test_exhausted_model_middleware_retry_keeps_the_error_type(
     calls = {"n": 0}
     agent = rt.agent_node(
         "Agent",
-        llm=rt.llm.OpenAILLM("gpt-6-luna"),
+        llm=rt.llm.OpenAILLM("gpt-6-luna", max_retries=0),
         model_middleware=[_no_sleep_retry()],
     )
 
