@@ -1,22 +1,15 @@
-import functools
 import logging
 import os
-import random
-import time
 from collections.abc import Mapping
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
-import httpx
 import litellm
 from litellm import CustomStreamWrapper, ModelResponse
-from litellm.constants import DEFAULT_MAX_RETRIES
-from litellm.exceptions import Timeout as LiteLLMTimeout
-from litellm.llms.custom_httpx.http_handler import HTTPHandler
-from litellm.main import responses_api_bridge_check
 
+from ..._exceptions import RetryError
 from ...providers import ModelProvider
-from ...retries.base import RetryApproach
+from ...retries import LinearRetry, RetryApproach
 from .._hyperparameter_support import default_reasoning_effort_for_tools
 from .._model_exception_base import UnsupportedHyperparameterError
 from ._provider_wrapper import ProviderLLMWrapper
@@ -24,7 +17,8 @@ from ._provider_wrapper import ProviderLLMWrapper
 logger = logging.getLogger("RT.openai")
 
 _OPENAI_HOST = "api.openai.com"
-_MIN_RESPONSES_OUTPUT_TOKENS = 16
+# The OpenAI SDK's own default.
+_DEFAULT_MAX_RETRIES = 2
 
 # Settings that only work on Chat Completions; litellm drops them on Responses without an error.
 _CHAT_ONLY_SETTINGS = (
@@ -42,79 +36,6 @@ _CHAT_ONLY_SETTINGS = (
     "seed",
     "stop",
 )
-
-# Settings litellm loses on Responses when they are nested in `extra_body`.
-_LIFTED_SETTINGS = (
-    "max_completion_tokens",
-    "max_tokens",
-    "reasoning_effort",
-    "store",
-    "temperature",
-    "top_p",
-)
-
-
-class _RetryingHandler(HTTPHandler):
-    """Retries requests as the OpenAI SDK does, which litellm skips on the Responses API."""
-
-    def __init__(self, max_retries: int, ssl_verify: bool | str | None):
-        super().__init__(ssl_verify=ssl_verify)
-        self._max_retries = max_retries
-
-    def post(self, *args: Any, **kwargs: Any) -> httpx.Response:
-        attempt = 0
-        while True:
-            try:
-                return super().post(*args, **kwargs)
-            except (httpx.HTTPStatusError, httpx.TransportError, LiteLLMTimeout) as e:
-                response = e.response if isinstance(e, httpx.HTTPStatusError) else None
-                if attempt >= self._max_retries or not _is_retryable(response):
-                    raise
-                time.sleep(_retry_delay(attempt, response))
-            attempt += 1
-
-
-def _is_retryable(response: httpx.Response | None) -> bool:
-    if response is None:
-        return True
-    advice = response.headers.get("x-should-retry")
-    if advice in ("true", "false"):
-        return advice == "true"
-    return response.status_code in (408, 409, 429) or response.status_code >= 500
-
-
-def _retry_delay(attempt: int, response: httpx.Response | None) -> float:
-    try:
-        requested = (
-            float(response.headers["retry-after"]) if response is not None else 0.0
-        )
-    except (KeyError, ValueError):
-        requested = 0.0
-    if 0 < requested <= 60:
-        return requested
-    return min(0.5 * 2 ** min(attempt, 10), 8.0) * random.uniform(0.75, 1)
-
-
-@functools.lru_cache(maxsize=32)
-def _retrying_handler(
-    max_retries: int, ssl_verify: bool | str | None
-) -> _RetryingHandler:
-    """One handler per setup, so calls share its connection pool."""
-    return _RetryingHandler(max_retries, ssl_verify)
-
-
-def _chat_only_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
-    """The settings in a request that the Responses API can't honour."""
-    found = {
-        name: settings[name]
-        for name in _CHAT_ONLY_SETTINGS
-        if settings.get(name) is not None
-    }
-    for name in ("max_tokens", "max_completion_tokens"):
-        limit = settings.get(name)
-        if isinstance(limit, int) and 0 < limit < _MIN_RESPONSES_OUTPUT_TOKENS:
-            found[name] = limit
-    return found
 
 
 def _is_openai_hosted(settings: Mapping[str, Any]) -> bool:
@@ -239,76 +160,56 @@ class OpenAILLM(ProviderLLMWrapper):
     def model_gateway(cls):
         return ModelProvider.OPENAI
 
-    def _warn_once(self, message: str, settings: Mapping[str, Any]) -> None:
-        if settings and not self._warned:
-            self._warned = True
-            logger.warning(message, self._model_name, ", ".join(settings))
-
-    def _litellm_uses_responses(self, params: Mapping[str, Any]) -> bool:
-        """Whether litellm sends a Chat Completions call to the Responses API anyway."""
-        tools = params.get("tools")
-        info, _ = responses_api_bridge_check(
-            model=self._bare_model_name,
-            custom_llm_provider="openai",
-            tools=tools,
-            reasoning_effort=default_reasoning_effort_for_tools(
-                self._model_name,
-                params.get("reasoning_effort"),
-                has_tools=tools is not None,
-            ),
-            reasoning_summary=params.get("reasoning_summary"),
-            api_base=params.get("base_url") or params.get("api_base"),
-        )
-        return info.get("mode") == "responses"
-
     def _uses_responses(self, params: Mapping[str, Any]) -> bool:
         """Choose the API for one call, given its completion kwargs."""
-        settings = {**params, **(params.get("extra_body") or {})}
-        chat_only = _chat_only_settings(settings)
+        chat_only = {
+            name: params[name]
+            for name in _CHAT_ONLY_SETTINGS
+            if params.get(name) is not None
+        }
         if self.endpoint == "responses":
             for name, value in chat_only.items():
                 raise UnsupportedHyperparameterError(self._model_name, name, value)
             return True
-
-        hosted = _is_openai_hosted(settings)
-        if self._litellm_uses_responses(params):
-            if "client" in chat_only and not hosted:
-                # litellm would ignore the client and send the prompt to OpenAI.
-                raise UnsupportedHyperparameterError(
-                    self._model_name, "client", chat_only["client"]
-                )
-            if hosted:
-                self._warn_once(
-                    "%s needs the Responses API for this call, which ignores %s.",
-                    chat_only,
-                )
-            return hosted
-        if self.endpoint == "chat_completions" or self._chat_only_model or not hosted:
+        if (
+            self.endpoint == "chat_completions"
+            or self._chat_only_model
+            or not _is_openai_hosted(params)
+        ):
             return False
-        self._warn_once(
-            "%s uses Chat Completions because the Responses API does not support %s.",
-            chat_only,
-        )
+        if chat_only and not self._warned:
+            self._warned = True
+            logger.warning(
+                "%s uses Chat Completions because the Responses API does not support %s.",
+                self._model_name,
+                ", ".join(chat_only),
+            )
         return not chat_only
 
     def _complete(self, params: dict[str, Any]) -> CustomStreamWrapper | ModelResponse:
         if not self._uses_responses(params):
             return super()._complete(params)
         self._apply_responses_defaults(params)
-        params["client"] = self._retrying_client(params)
-        completion = litellm.completion(
-            model=f"openai/responses/{self._bare_model_name}", **params
-        )
-        return cast("CustomStreamWrapper | ModelResponse", completion)
+        max_retries = params.pop("max_retries", None)
+        if max_retries is None:
+            max_retries = _DEFAULT_MAX_RETRIES
+        if self.retry_approach or params.get("num_retries") is not None:
+            max_retries = 0
+
+        def call() -> CustomStreamWrapper | ModelResponse:
+            completion = litellm.completion(
+                model=f"openai/responses/{self._bare_model_name}", **params
+            )
+            return cast("CustomStreamWrapper | ModelResponse", completion)
+
+        # litellm doesn't retry on the Responses API as it does on Chat Completions.
+        try:
+            return LinearRetry(max_retries + 1).call_with_retry(call)
+        except RetryError as e:
+            raise e.exception_list[-1]
 
     def _apply_responses_defaults(self, params: dict[str, Any]) -> None:
         """Fill in, in place, what a call needs to behave on Responses as on Chat Completions."""
-        extra_body = dict(params.pop("extra_body", None) or {})
-        nested = {name: extra_body.pop(name, None) for name in _LIFTED_SETTINGS}
-        params.update({k: v for k, v in nested.items() if v is not None})
-        if extra_body:
-            params["extra_body"] = extra_body
-
         if params.get("store") is None:
             params["store"] = False
         if params["store"] is False:
@@ -327,11 +228,3 @@ class OpenAILLM(ProviderLLMWrapper):
         headers = {**_account_headers(params), **(params.get("extra_headers") or {})}
         if headers:
             params["extra_headers"] = headers
-
-    def _retrying_client(self, params: dict[str, Any]) -> _RetryingHandler:
-        max_retries = params.pop("max_retries", None)
-        if params.get("num_retries") is not None:
-            max_retries = 0
-        elif max_retries is None:
-            max_retries = 0 if self.retry_approach else DEFAULT_MAX_RETRIES
-        return _retrying_handler(max_retries, params.get("ssl_verify"))

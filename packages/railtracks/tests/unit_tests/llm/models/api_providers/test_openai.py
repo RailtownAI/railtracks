@@ -174,9 +174,7 @@ def test_explicit_settings_reach_responses(wire):
     [
         ({"endpoint": "chat_completions"}, {}),
         ({"seed": 1}, {"seed": 1}),
-        ({"extra_body": {"seed": 1}}, {"seed": 1}),
         ({"frequency_penalty": 0.5}, {"frequency_penalty": 0.5}),
-        ({"max_tokens": 1}, {"max_tokens": 1}),
     ],
 )
 def test_settings_responses_lacks_still_arrive_on_chat_completions(wire, options, sent):
@@ -241,16 +239,6 @@ def test_tools_on_chat_completions_turn_reasoning_off(wire):
 
     assert path == CHAT
     assert body["reasoning_effort"] == "none"
-
-
-def test_calls_litellm_moves_to_responses_are_not_stored(wire):
-    model = OpenAILLM(
-        "gpt-5.6-sol", endpoint="chat_completions", reasoning_effort="low"
-    )
-    path, body = wire.send(model, tools=True)
-
-    assert path == RESPONSES
-    assert body["store"] is False
 
 
 def test_sampling_settings_survive_tool_calls(wire):
@@ -385,28 +373,17 @@ def test_chat_only_setting_warns_once_and_fails_on_responses(wire, caplog):
 
 
 @pytest.mark.parametrize(
-    ("status", "headers", "tries"),
-    [(502, {}, 2), (409, {}, 2), (429, {"x-should-retry": "false"}, 1), (400, {}, 1)],
+    ("status", "tries"),
+    [(500, 2), (503, 2), (400, 1), (401, 1)],
 )
-def test_retries_follow_the_status_and_the_servers_advice(wire, status, headers, tries):
-    wire.replies = [
-        httpx.Response(status, json={"error": {"message": "x"}}, headers=headers)
-    ]
+def test_only_transient_errors_are_retried(wire, status, tries):
+    wire.replies = [httpx.Response(status, json={"error": {"message": "x"}})]
     if tries == 1:
         with pytest.raises(Exception):
             wire.send(OpenAILLM("gpt-4o"))
     else:
         wire.send(OpenAILLM("gpt-4o"))
     assert len(wire.requests) == tries
-
-
-def test_a_gateway_client_never_falls_back_to_openai(wire):
-    client = OpenAI(base_url=GATEWAY, api_key="gateway-key")
-    model = OpenAILLM("gpt-5.6-sol", client=client, reasoning_effort="low")
-
-    with pytest.raises(UnsupportedHyperparameterError, match="client"):
-        wire.send(model, tools=True)
-    assert wire.requests == []
 
 
 @pytest.mark.parametrize("option", ["headers", "extra_headers"])
@@ -416,13 +393,6 @@ def test_an_explicit_organization_header_wins(wire, option):
 
     sent = wire.requests[-1].headers.get_list("openai-organization")
     assert sent == ["org-2"]
-
-
-def test_settings_nested_in_extra_body_reach_responses(wire):
-    _, body = wire.send(OpenAILLM("gpt-4o", extra_body={"max_tokens": 50}))
-
-    assert body["max_output_tokens"] == 50
-    assert body["store"] is False
 
 
 def test_constructor_options_cannot_replace_the_history(wire):
