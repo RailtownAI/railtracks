@@ -962,6 +962,109 @@ class TestAttachmentContent:
 # =================================== END Attachment Tests ==================================
 
 
+# =================================== START #1803 detail= Tests ==================================
+
+class TestAttachmentDetail:
+    """#1803: detail= on image and video attachments."""
+
+    @pytest.mark.parametrize("detail", ["low", "high", "auto"])
+    def test_image_accepts_detail_from_bytes(self, detail):
+        a = Attachment.from_bytes(_PNG, detail=detail)
+        assert a.detail == detail
+        assert a.modality == "image"
+
+    @pytest.mark.parametrize("detail", ["low", "high", "auto"])
+    def test_video_accepts_detail_from_bytes(self, detail):
+        a = Attachment.from_bytes(_MP4, detail=detail)
+        assert a.detail == detail
+        assert a.modality == "video"
+
+    def test_detail_defaults_to_none(self):
+        assert Attachment.from_bytes(_PNG).detail is None
+
+    @pytest.mark.parametrize(
+        "data,mime_type,modality",
+        [
+            (b"%PDF-1.7\n", "application/pdf", "document"),
+            (b"ID3\x04\x00", "audio/mpeg", "audio"),
+            (b"plain text", "text/plain", "file"),
+        ],
+        ids=["document", "audio", "file"],
+    )
+    def test_non_image_video_rejects_detail(self, data, mime_type, modality):
+        with pytest.raises(ValueError, match="detail="):
+            Attachment.from_bytes(data, mime_type=mime_type, detail="high")
+
+    def test_detail_from_url_constructor(self):
+        a = Attachment("https://example.com/photo.png", detail="high")
+        assert a.detail == "high"
+
+    def test_detail_from_url_classmethod(self):
+        a = Attachment.from_url("https://example.com/photo.png", detail="auto")
+        assert a.detail == "auto"
+
+    def test_detail_from_url_classmethod_video(self):
+        a = Attachment.from_url(
+            "https://example.com/clip.mp4", detail="low"
+        )
+        assert a.detail == "low"
+        assert a.modality == "video"
+
+    def test_detail_in_repr_when_set(self):
+        a = Attachment.from_bytes(_PNG, detail="high")
+        assert "detail='high'" in repr(a)
+
+    def test_detail_absent_from_repr_when_none(self):
+        a = Attachment.from_bytes(_PNG)
+        assert "detail" not in repr(a)
+
+    def test_detail_included_in_equality(self):
+        a_low = Attachment.from_bytes(_PNG, detail="low")
+        a_high = Attachment.from_bytes(_PNG, detail="high")
+        a_low2 = Attachment.from_bytes(_PNG, detail="low")
+        a_none = Attachment.from_bytes(_PNG)
+        assert a_low == a_low2
+        assert a_low != a_high
+        assert a_low != a_none
+
+    def test_detail_included_in_hash(self):
+        a1 = Attachment.from_bytes(_PNG, detail="low")
+        a2 = Attachment.from_bytes(_PNG, detail="low")
+        a3 = Attachment.from_bytes(_PNG, detail="high")
+        assert hash(a1) == hash(a2)
+        assert hash(a1) != hash(a3)
+
+    def test_detail_in_encode_content(self):
+        from railtracks.llm.message import encode_content
+
+        a = Attachment.from_bytes(_PNG, detail="high")
+        msg = UserMessage("hi", attachment=a)
+        encoded = encode_content(msg.content)
+        # encoded[0] is the text part, encoded[1] is the attachment
+        assert encoded[1]["detail"] == "high"
+
+    def test_detail_absent_from_encode_content_when_none(self):
+        from railtracks.llm.message import encode_content
+
+        a = Attachment.from_bytes(_PNG)
+        msg = UserMessage("hi", attachment=a)
+        encoded = encode_content(msg.content)
+        assert "detail" not in encoded[1]
+
+    def test_detail_in_to_event_record(self):
+        a = Attachment.from_bytes(_PNG, detail="low")
+        record = a.to_event_record(None)
+        assert record["detail"] == "low"
+
+    def test_detail_absent_from_to_event_record_when_none(self):
+        a = Attachment.from_bytes(_PNG)
+        record = a.to_event_record(None)
+        assert "detail" not in record
+
+
+# =================================== END #1803 detail= Tests ==================================
+
+
 # =================================== START UserMessage Attachments Tests ==================================
 class TestUserMessageAttachments:
     def test_single_attachment(self, tmp_path):
