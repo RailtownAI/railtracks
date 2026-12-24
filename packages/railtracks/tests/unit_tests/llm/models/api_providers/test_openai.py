@@ -208,7 +208,7 @@ def test_custom_servers_use_chat_completions(wire, option):
 
 
 def test_a_custom_client_keeps_its_server_and_key(wire):
-    client = OpenAI(base_url=GATEWAY, api_key="gateway-key")
+    client = OpenAI(base_url=GATEWAY, api_key="gateway-key", http_client=httpx.Client())
     wire.send(OpenAILLM("gpt-4o", client=client))
 
     assert wire.requests[-1].url.host == "gateway.example.com"
