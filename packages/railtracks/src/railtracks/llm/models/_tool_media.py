@@ -1,11 +1,12 @@
 """Fits tool-returned media to what a provider takes in a tool result."""
 
+import itertools
 import logging
-from typing import Sequence
+from typing import Iterator, Sequence
 
 from ..message import Attachment, Message, Modality, ToolMessage, UserMessage, UserPart
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("RT.tool_media")
 
 _TOOL_MEDIA_NOTE = (
     "The attachments below were returned by the tool calls above, not sent by the user. "
@@ -18,10 +19,12 @@ def _split_tool_media(
     kept: frozenset[Modality],
     accepted: frozenset[Modality],
     model_name: str,
+    numbers: Iterator[int],
 ) -> tuple[list[UserPart], list[UserPart]]:
     """Split a tool result into the parts that stay in it and the media to move out.
 
-    Moved media leaves a note in its place. So does media the model cannot take at all,
+    Moved media leaves a note in its place, and both carry the next of `numbers`, so the
+    model can match them. A note also replaces media the model cannot take at all,
     which is not sent, so the run goes on as it does when a tool raises.
     """
     parts: list[UserPart] = []
@@ -46,8 +49,9 @@ def _split_tool_media(
         elif part.modality in kept:
             parts.append(part)
         else:
-            media.append(part)
-            parts.append(f"[{label} attached below]")
+            number = next(numbers)
+            media += [f"Attachment {number}:", part]
+            parts.append(f"[attachment {number} ({label}) is below]")
     return parts, media
 
 
@@ -74,10 +78,14 @@ def move_tool_media(
     """
     sent: list[Message] = []
     moved: list[UserPart] = []
+    # Counted over the whole history, so a number names one attachment in every turn.
+    numbers = itertools.count(1)
     for message in messages:
         if isinstance(message, ToolMessage):
             if message.attachments:
-                parts, media = _split_tool_media(message, kept, accepted, model_name)
+                parts, media = _split_tool_media(
+                    message, kept, accepted, model_name, numbers
+                )
                 if media:
                     moved += [f"From {message.name}:", *media]
                 message = ToolMessage(
