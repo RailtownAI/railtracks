@@ -15,6 +15,9 @@ from railtracks.llm import (
 )
 from railtracks.llm._exceptions import ProviderRateLimitError
 from railtracks.llm.models._model_exception_base import UnsupportedHyperparameterError
+from railtracks.llm.models.api_providers._openai_compatable_provider_wrapper import (
+    OpenAICompatibleProvider,
+)
 from railtracks.llm.retries import FixedRetry, RetryError
 
 RESPONSES = "/v1/responses"
@@ -287,7 +290,8 @@ def test_a_configured_retry_approach_is_the_only_one(wire):
     assert len(wire.requests) == 2
 
 
-def test_tool_calls_and_encrypted_reasoning_are_replayed(wire):
+def _history_with_reasoning(wire: _Wire, model: OpenAILLM) -> MessageHistory:
+    """A history in which `model` reasoned and called a tool, ready for its next turn."""
     reasoning = {
         "type": "reasoning",
         "id": "rs_1",
@@ -303,19 +307,42 @@ def test_tool_calls_and_encrypted_reasoning_are_replayed(wire):
         "status": "completed",
     }
     wire.replies = [httpx.Response(200, json=_responses_body([reasoning, call]))]
-    model, tool = OpenAILLM("gpt-6-luna"), Tool.from_function(_add)
     history = MessageHistory([UserMessage("Add 1 and 2.")])
-    history.append(model.chat_with_tools(history, [tool]).message)
-    history.append(ToolMessage("3", tool_call_id="call_1", name="_add"))
+    message = model.chat_with_tools(history, [Tool.from_function(_add)]).message
+    history.append(message)
+    call_id = message.tool_calls[0].identifier
+    history.append(ToolMessage("3", tool_call_id=call_id, name="_add"))
+    return history
 
-    assert model.chat_with_tools(history, [tool]).message.text == "ok"
+
+def test_tool_calls_and_encrypted_reasoning_are_replayed(wire):
+    model = OpenAILLM("gpt-6-luna")
+    model.chat(_history_with_reasoning(wire, model))
+
     sent = json.loads(wire.requests[-1].content)["input"]
-    assert [item["type"] for item in sent if "type" in item][-3:] == [
-        "reasoning",
-        "function_call",
-        "function_call_output",
-    ]
-    assert sent[-3]["encrypted_content"] == "secret"
+    reasoning, call, output = sent[-3:]
+    assert reasoning["encrypted_content"] == "secret"
+    assert call["type"] == "function_call"
+    assert output["type"] == "function_call_output"
+    assert call["call_id"] == output["call_id"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        lambda: OpenAILLM("gpt-4o"),
+        lambda: OpenAILLM("gpt-6-luna", api_base=GATEWAY),
+        lambda: OpenAICompatibleProvider(
+            "gpt-6-luna", api_base=GATEWAY, api_key="gateway-key"
+        ),
+    ],
+)
+def test_reasoning_is_not_sent_to_another_model_or_server(wire, other):
+    other().chat(_history_with_reasoning(wire, OpenAILLM("gpt-6-luna")))
+
+    body = wire.requests[-1].content.decode()
+    assert "Add 1 and 2." in body
+    assert "secret" not in body
 
 
 async def test_streamed_text_arrives_from_responses(wire):
@@ -346,13 +373,62 @@ async def test_streamed_text_arrives_from_responses(wire):
     assert final.message_info.output_tokens == 2
 
 
-def test_chat_only_setting_warns_by_default_and_fails_on_responses(caplog):
+def test_chat_only_setting_warns_once_and_fails_on_responses(wire, caplog):
+    model = OpenAILLM("gpt-4o", seed=1)
     with caplog.at_level(logging.WARNING, logger="RT.openai"):
-        OpenAILLM("gpt-4o", seed=1)
-    assert "does not support seed" in caplog.text
+        wire.send(model)
+        wire.send(model)
+    assert caplog.text.count("does not support seed") == 1
 
     with pytest.raises(UnsupportedHyperparameterError, match="seed"):
-        OpenAILLM("gpt-4o", seed=1, endpoint="responses")
+        wire.send(OpenAILLM("gpt-4o", seed=1, endpoint="responses"))
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "tries"),
+    [(502, {}, 2), (409, {}, 2), (429, {"x-should-retry": "false"}, 1), (400, {}, 1)],
+)
+def test_retries_follow_the_status_and_the_servers_advice(wire, status, headers, tries):
+    wire.replies = [
+        httpx.Response(status, json={"error": {"message": "x"}}, headers=headers)
+    ]
+    if tries == 1:
+        with pytest.raises(Exception):
+            wire.send(OpenAILLM("gpt-4o"))
+    else:
+        wire.send(OpenAILLM("gpt-4o"))
+    assert len(wire.requests) == tries
+
+
+def test_a_gateway_client_never_falls_back_to_openai(wire):
+    client = OpenAI(base_url=GATEWAY, api_key="gateway-key")
+    model = OpenAILLM("gpt-5.6-sol", client=client, reasoning_effort="low")
+
+    with pytest.raises(UnsupportedHyperparameterError, match="client"):
+        wire.send(model, tools=True)
+    assert wire.requests == []
+
+
+@pytest.mark.parametrize("option", ["headers", "extra_headers"])
+def test_an_explicit_organization_header_wins(wire, option):
+    headers = {"openai-organization": "org-2"}
+    wire.send(OpenAILLM("gpt-4o", organization="org-1", **{option: headers}))
+
+    sent = wire.requests[-1].headers.get_list("openai-organization")
+    assert sent == ["org-2"]
+
+
+def test_settings_nested_in_extra_body_reach_responses(wire):
+    _, body = wire.send(OpenAILLM("gpt-4o", extra_body={"max_tokens": 50}))
+
+    assert body["max_output_tokens"] == 50
+    assert body["store"] is False
+
+
+def test_constructor_options_cannot_replace_the_history(wire):
+    _, body = wire.send(OpenAILLM("gpt-4o", messages=[], stream=True))
+
+    assert "hi" in json.dumps(body["input"])
 
 
 def test_model_name_has_no_routing_prefix(wire):

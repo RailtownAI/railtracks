@@ -51,7 +51,7 @@ To choose the API yourself, pass `endpoint`:
 llm = rt.llm.OpenAILLM("gpt-6-luna", endpoint="chat_completions")
 ```
 
-`endpoint="responses"` also works with a custom `api_base`, if your server supports it. Combining it with one of the settings above raises `UnsupportedHyperparameterError`.
+`endpoint="responses"` also works with a custom `api_base`, if your server supports it. Combining it with one of the settings above raises `UnsupportedHyperparameterError` when the model is called.
 
 !!! info "Stored requests"
     OpenAI stores Responses API requests unless told not to. Railtracks sends `store=False` on this route. Pass `store=True` to `OpenAILLM` to keep them.

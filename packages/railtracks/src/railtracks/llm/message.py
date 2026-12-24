@@ -967,6 +967,8 @@ class AssistantMessage(Message[_T, Role.assistant], Generic[_T]):
         # attach extra metadata (e.g. Gemini thought_signature) can round-trip
         # it back without any manual reconstruction.
         self.raw_litellm_message: Any | None = None
+        # The model and server that wrote `raw_litellm_message`.
+        self.raw_litellm_origin: tuple[str, str | None] | None = None
 
         # Reasoning/"thinking" the model surfaced alongside its answer, when the
         # provider returns it (Anthropic, DeepSeek, Gemini, OpenAI in part).
@@ -983,6 +985,7 @@ class AssistantMessage(Message[_T, Role.assistant], Generic[_T]):
         for chaining.
         """
         self.raw_litellm_message = getattr(other, "raw_litellm_message", None)
+        self.raw_litellm_origin = getattr(other, "raw_litellm_origin", None)
         self.reasoning_content = getattr(other, "reasoning_content", None)
         self.thinking_blocks = getattr(other, "thinking_blocks", None)
         return self

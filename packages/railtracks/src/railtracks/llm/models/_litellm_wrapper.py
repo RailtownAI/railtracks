@@ -708,6 +708,11 @@ class LiteLLMWrapper(ModelBase, ABC):
                 kwargs[name] = value
         return kwargs
 
+    def _origin(self) -> tuple[str, str | None]:
+        """The model and server a reply comes from."""
+        base_url = self._extra_completion_kwargs.get("base_url")
+        return self._model_name, str(base_url) if base_url else self.api_base
+
     def _complete(self, params: Dict[str, Any]) -> CustomStreamWrapper | ModelResponse:
         """Send one call to the provider. `params` holds every kwarg but the model."""
         reasoning_effort = default_reasoning_effort_for_tools(
@@ -807,7 +812,7 @@ class LiteLLMWrapper(ModelBase, ABC):
 
         def completion_function():
             return self._complete(
-                {"messages": litellm_messages, "stream": stream, **merged}
+                {**merged, "messages": litellm_messages, "stream": stream}
             )
 
         completion = self._call_provider(completion_function)
@@ -1319,6 +1324,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         # Preserve the raw litellm message so that provider-specific metadata
         # (e.g. Gemini thought_signature) is round-tripped back verbatim.
         assistant_msg.raw_litellm_message = choice.message
+        assistant_msg.raw_litellm_origin = self._origin()
         return Response(message=assistant_msg, message_info=info)
 
     # ================ END Base Handlers ===============
@@ -1503,6 +1509,10 @@ class LiteLLMWrapper(ModelBase, ABC):
                     "audio",
                     "images",
                 }
+                origin = getattr(msg, "raw_litellm_origin", None)
+                if origin is not None and origin != self._origin():
+                    # Reasoning items are private to the model and server that wrote them.
+                    _standard_fields.add("reasoning_items")
                 raw_dict = (
                     raw
                     if isinstance(raw, dict)
