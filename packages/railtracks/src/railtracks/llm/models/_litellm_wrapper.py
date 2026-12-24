@@ -708,22 +708,17 @@ class LiteLLMWrapper(ModelBase, ABC):
                 kwargs[name] = value
         return kwargs
 
-    def _route_request(self, params: Dict[str, Any], *, has_tools: bool) -> str:
-        """Choose where one call goes, adjusting `params` in place to suit.
-
-        Args:
-            params: The completion kwargs for this call.
-            has_tools: Whether the call offers tools to the model.
-
-        Returns:
-            The litellm model string to send the call to.
-        """
+    def _complete(self, params: Dict[str, Any]) -> CustomStreamWrapper | ModelResponse:
+        """Send one call to the provider. `params` holds every kwarg but the model."""
         reasoning_effort = default_reasoning_effort_for_tools(
-            self._model_name, params.get("reasoning_effort"), has_tools=has_tools
+            self._model_name,
+            params.get("reasoning_effort"),
+            has_tools="tools" in params,
         )
         if reasoning_effort is not None:
             params["reasoning_effort"] = reasoning_effort
-        return self._model_name
+        completion = litellm.completion(model=self._model_name, **params)
+        return cast("CustomStreamWrapper | ModelResponse", completion)
 
     @overload
     def _invoke(
@@ -805,19 +800,14 @@ class LiteLLMWrapper(ModelBase, ABC):
             litellm_tools = [_to_litellm_tool(t) for t in tools]
             merged["tools"] = litellm_tools
 
-        request_model = self._route_request(merged, has_tools=tools is not None)
-
         if stream:
             # Some providers (e.g. Anthropic) only emit a usage chunk when this is set;
             # litellm passes it through to every provider, so it is always safe to send.
             merged.setdefault("stream_options", {"include_usage": True})
 
         def completion_function():
-            return litellm.completion(
-                model=request_model,
-                messages=litellm_messages,
-                stream=stream,
-                **merged,
+            return self._complete(
+                {"messages": litellm_messages, "stream": stream, **merged}
             )
 
         completion = self._call_provider(completion_function)

@@ -40,9 +40,10 @@ Take a look at the examples below to see how using different providers look for 
 
 | Chat Completions is used for | Why |
 |---|---|
-| A custom `api_base`, or `OPENAI_BASE_URL` pointing somewhere other than OpenAI | Many compatible servers only offer Chat Completions |
+| A custom `api_base` or `client`, or `OPENAI_BASE_URL` pointing somewhere other than OpenAI | Many compatible servers only offer Chat Completions |
 | Audio and search models, such as `gpt-audio-1.5` | They need Chat Completions |
 | `frequency_penalty`, `presence_penalty`, `seed`, `stop`, `n`, `logprobs`, `logit_bias`, `prediction`, `audio` or `modalities` | The Responses API has no equivalent, so Railtracks logs a warning and keeps the setting working |
+| `max_tokens` below 16 | The Responses API doesn't accept a lower limit |
 
 To choose the API yourself, pass `endpoint`:
 
@@ -55,5 +56,10 @@ llm = rt.llm.OpenAILLM("gpt-6-luna", endpoint="chat_completions")
 !!! info "Stored requests"
     OpenAI stores Responses API requests unless told not to. Railtracks sends `store=False` on this route. Pass `store=True` to `OpenAILLM` to keep them.
 
-!!! warning "Tools and reasoning on Chat Completions"
-    OpenAI doesn't allow function tools together with reasoning on Chat Completions for `gpt-5.4` and newer. If you choose `chat_completions` and don't set `reasoning_effort`, calls with tools run without reasoning. If you do set it, those calls go to the Responses API.
+!!! warning "Tools and reasoning"
+    For `gpt-5.4` and newer, OpenAI doesn't allow function tools together with active reasoning on Chat Completions:
+
+    - With `endpoint="chat_completions"` and no `reasoning_effort`, calls with tools run without reasoning.
+    - If you set a `reasoning_effort` other than `"none"`, calls with tools go to the Responses API, and settings such as `seed` don't apply to them.
+
+    On either API, setting `temperature` or `top_p` without a `reasoning_effort` turns reasoning off for calls with tools, because these models only accept sampling settings without reasoning.

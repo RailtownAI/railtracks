@@ -3,18 +3,23 @@ import logging
 
 import httpx
 import pytest
+from openai import OpenAI
 from railtracks.llm import (
     Attachment,
     AttachmentNotSupportedError,
     MessageHistory,
     OpenAILLM,
     Tool,
+    ToolMessage,
     UserMessage,
 )
+from railtracks.llm._exceptions import ProviderRateLimitError
 from railtracks.llm.models._model_exception_base import UnsupportedHyperparameterError
+from railtracks.llm.retries import FixedRetry, RetryError
 
 RESPONSES = "/v1/responses"
 CHAT = "/v1/chat/completions"
+GATEWAY = "https://gateway.example.com/v1"
 
 
 def _add(a: int, b: int) -> int:
@@ -27,30 +32,94 @@ def _add(a: int, b: int) -> int:
     return a + b
 
 
+_TEXT_OUTPUT = {
+    "type": "message",
+    "id": "msg_1",
+    "role": "assistant",
+    "status": "completed",
+    "content": [{"type": "output_text", "text": "ok", "annotations": []}],
+}
+
+
+def _responses_body(output: list[dict]) -> dict:
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1,
+        "model": "test-model",
+        "status": "completed",
+        "output": output,
+        "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+    }
+
+
+_CHAT_BODY = {
+    "id": "chat_1",
+    "object": "chat.completion",
+    "created": 1,
+    "model": "test-model",
+    "choices": [
+        {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": "ok"},
+        }
+    ],
+    "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+}
+
+
+class _Wire:
+    """A stand-in for OpenAI's servers that records each request."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.replies: list[httpx.Response] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        request.read()
+        self.requests.append(request)
+        if self.replies:
+            reply = self.replies.pop(0)
+        elif request.url.path == RESPONSES:
+            reply = httpx.Response(200, json=_responses_body([_TEXT_OUTPUT]))
+        else:
+            reply = httpx.Response(200, json=_CHAT_BODY)
+        reply.request = request
+        return reply
+
+    def send(self, model: OpenAILLM, *, tools: bool = False) -> tuple[str, dict]:
+        """Make one successful call and return the path and body that were sent."""
+        history = MessageHistory([UserMessage("hi")])
+        if tools:
+            response = model.chat_with_tools(history, [Tool.from_function(_add)])
+        else:
+            response = model.chat(history)
+        assert response.message.text == "ok"
+        assert response.message_info.input_tokens == 3
+        return self.requests[-1].url.path, json.loads(self.requests[-1].content)
+
+
 @pytest.fixture
-def send(monkeypatch):
-    """Make one call with a model and return the path and body litellm sends."""
-    for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE"):
+def wire(monkeypatch):
+    for name in (
+        "OPENAI_BASE_URL",
+        "OPENAI_API_BASE",
+        "OPENAI_ORGANIZATION",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    sent: list[tuple[str, dict]] = []
-
-    def _capture(self, request: httpx.Request) -> httpx.Response:
-        sent.append((request.url.path, json.loads(request.read())))
-        return httpx.Response(400, json={"error": {"message": "x"}}, request=request)
-
-    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _capture)
-
-    def _send(model: OpenAILLM, *, tools: bool = False) -> tuple[str, dict]:
-        history = MessageHistory([UserMessage("hi")])
-        with pytest.raises(Exception):
-            if tools:
-                model.chat_with_tools(history, [Tool.from_function(_add)])
-            else:
-                model.chat(history)
-        return sent[-1]
-
-    return _send
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    server = _Wire()
+    monkeypatch.setattr(
+        httpx.HTTPTransport, "handle_request", lambda _, request: server.handle(request)
+    )
+    return server
 
 
 def test_llm_correct_init():
@@ -78,65 +147,203 @@ def test_sends_audio_and_rejects_video():
 @pytest.mark.parametrize("tools", [False, True])
 @pytest.mark.parametrize("model_name", ["gpt-4o", "o3", "gpt-5.6-sol", "gpt-6-luna"])
 def test_calls_go_to_responses_unstored_with_reasoning_untouched(
-    send, model_name, tools
+    wire, model_name, tools
 ):
-    path, body = send(OpenAILLM(model_name), tools=tools)
+    path, body = wire.send(OpenAILLM(model_name), tools=tools)
 
     assert path == RESPONSES
     assert body["model"] == model_name
     assert body["store"] is False
+    assert body["include"] == ["reasoning.encrypted_content"]
     assert "reasoning" not in body
 
 
-def test_explicit_settings_reach_responses(send):
-    _, body = send(OpenAILLM("gpt-6-luna", reasoning_effort="low", store=True))
+def test_explicit_settings_reach_responses(wire):
+    _, body = wire.send(OpenAILLM("gpt-6-luna", reasoning_effort="low", store=True))
 
     assert body["store"] is True
+    assert "include" not in body
     assert body["reasoning"]["effort"] == "low"
 
 
 @pytest.mark.parametrize(
-    ("model_name", "options"),
+    ("options", "sent"),
     [
-        ("gpt-4o", {"endpoint": "chat_completions"}),
-        ("gpt-4o", {"api_base": "https://gateway.example.com/v1"}),
-        ("gpt-4o", {"seed": 1}),
-        ("gpt-4o", {"frequency_penalty": 0.5}),
-        ("gpt-audio-1.5", {}),
-        ("gpt-4o-search-preview", {}),
+        ({"endpoint": "chat_completions"}, {}),
+        ({"seed": 1}, {"seed": 1}),
+        ({"extra_body": {"seed": 1}}, {"seed": 1}),
+        ({"frequency_penalty": 0.5}, {"frequency_penalty": 0.5}),
+        ({"max_tokens": 1}, {"max_tokens": 1}),
     ],
 )
-def test_calls_that_need_chat_completions_stay_there(send, model_name, options):
-    path, body = send(OpenAILLM(model_name, **options))
+def test_settings_responses_lacks_still_arrive_on_chat_completions(wire, options, sent):
+    path, body = wire.send(OpenAILLM("gpt-4o", **options))
 
     assert path == CHAT
-    assert "store" not in body
+    assert body.items() >= sent.items()
 
 
-def test_base_url_from_the_environment_counts_as_custom(send, monkeypatch):
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://gateway.example.com/v1")
+@pytest.mark.parametrize("model_name", ["gpt-audio-1.5", "gpt-4o-search-preview"])
+def test_audio_and_search_models_use_chat_completions(wire, model_name):
+    assert wire.send(OpenAILLM(model_name))[0] == CHAT
 
-    assert send(OpenAILLM("gpt-4o"))[0] == CHAT
+
+def test_settings_changed_after_construction_are_routed(wire):
+    model = OpenAILLM("gpt-4o")
+    model.frequency_penalty = 0.8
+    path, body = wire.send(model)
+    assert (path, body["frequency_penalty"]) == (CHAT, 0.8)
+
+    model.frequency_penalty = None
+    assert wire.send(model)[0] == RESPONSES
+
+
+@pytest.mark.parametrize("option", ["api_base", "base_url"])
+def test_custom_servers_use_chat_completions(wire, option):
+    path, _ = wire.send(OpenAILLM("gpt-4o", **{option: GATEWAY}))
+
+    assert path == CHAT
+    assert wire.requests[-1].url.host == "gateway.example.com"
+
+
+def test_a_custom_client_keeps_its_server_and_key(wire):
+    client = OpenAI(base_url=GATEWAY, api_key="gateway-key")
+    wire.send(OpenAILLM("gpt-4o", client=client))
+
+    assert wire.requests[-1].url.host == "gateway.example.com"
+    assert wire.requests[-1].headers["authorization"] == "Bearer gateway-key"
+
+
+def test_base_url_from_the_environment_counts_as_custom(wire, monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", GATEWAY)
+
+    assert wire.send(OpenAILLM("gpt-4o"))[0] == CHAT
 
 
 @pytest.mark.parametrize(
     "options",
     [
         {"api_base": "https://eu.api.openai.com/v1"},
-        {"api_base": "https://gateway.example.com/v1", "endpoint": "responses"},
+        {"api_base": GATEWAY, "endpoint": "responses"},
     ],
 )
-def test_openai_hosts_and_opted_in_gateways_use_responses(send, options):
-    assert send(OpenAILLM("gpt-4o", **options))[0] == RESPONSES
+def test_openai_hosts_and_opted_in_gateways_use_responses(wire, options):
+    assert wire.send(OpenAILLM("gpt-4o", **options))[0] == RESPONSES
 
 
-def test_tools_on_chat_completions_turn_reasoning_off(send):
+def test_tools_on_chat_completions_turn_reasoning_off(wire):
     """OpenAI rejects function tools with reasoning on this endpoint."""
     model = OpenAILLM("gpt-5.6-sol", endpoint="chat_completions")
-    path, body = send(model, tools=True)
+    path, body = wire.send(model, tools=True)
 
     assert path == CHAT
     assert body["reasoning_effort"] == "none"
+
+
+def test_calls_litellm_moves_to_responses_are_not_stored(wire):
+    model = OpenAILLM(
+        "gpt-5.6-sol", endpoint="chat_completions", reasoning_effort="low"
+    )
+    path, body = wire.send(model, tools=True)
+
+    assert path == RESPONSES
+    assert body["store"] is False
+
+
+def test_sampling_settings_survive_tool_calls(wire):
+    _, body = wire.send(OpenAILLM("gpt-5.6-sol", temperature=0.2), tools=True)
+
+    assert body["temperature"] == 0.2
+    assert body["reasoning"]["effort"] == "none"
+
+
+def test_organization_and_project_are_sent(wire, monkeypatch):
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-1")
+    wire.send(OpenAILLM("gpt-4o", organization="org-1"))
+
+    headers = wire.requests[-1].headers
+    assert headers["openai-organization"] == "org-1"
+    assert headers["openai-project"] == "proj-1"
+
+
+@pytest.mark.parametrize(
+    ("options", "tries"), [({}, 3), ({"max_retries": 1}, 2), ({"max_retries": 0}, 1)]
+)
+def test_rate_limits_are_retried(wire, options, tries):
+    wire.replies = [httpx.Response(429, json={"error": {"message": "x"}})] * tries
+    with pytest.raises(ProviderRateLimitError):
+        wire.send(OpenAILLM("gpt-4o", **options))
+    assert len(wire.requests) == tries
+
+    wire.replies = [httpx.Response(429, json={"error": {"message": "x"}})] * (tries - 1)
+    wire.send(OpenAILLM("gpt-4o", **options))
+
+
+def test_a_configured_retry_approach_is_the_only_one(wire):
+    wire.replies = [httpx.Response(429, json={"error": {"message": "x"}})] * 2
+    with pytest.raises(RetryError):
+        wire.send(OpenAILLM("gpt-4o", retry_approach=FixedRetry(2, delay=0)))
+
+    assert len(wire.requests) == 2
+
+
+def test_tool_calls_and_encrypted_reasoning_are_replayed(wire):
+    reasoning = {
+        "type": "reasoning",
+        "id": "rs_1",
+        "summary": [],
+        "encrypted_content": "secret",
+    }
+    call = {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "_add",
+        "arguments": '{"a": 1, "b": 2}',
+        "status": "completed",
+    }
+    wire.replies = [httpx.Response(200, json=_responses_body([reasoning, call]))]
+    model, tool = OpenAILLM("gpt-6-luna"), Tool.from_function(_add)
+    history = MessageHistory([UserMessage("Add 1 and 2.")])
+    history.append(model.chat_with_tools(history, [tool]).message)
+    history.append(ToolMessage("3", tool_call_id="call_1", name="_add"))
+
+    assert model.chat_with_tools(history, [tool]).message.text == "ok"
+    sent = json.loads(wire.requests[-1].content)["input"]
+    assert [item["type"] for item in sent if "type" in item][-3:] == [
+        "reasoning",
+        "function_call",
+        "function_call_output",
+    ]
+    assert sent[-3]["encrypted_content"] == "secret"
+
+
+async def test_streamed_text_arrives_from_responses(wire):
+    events = [
+        {"type": "response.created", "response": _responses_body([])},
+        *(
+            {
+                "type": "response.output_text.delta",
+                "item_id": "msg_1",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": delta,
+            }
+            for delta in ("o", "k")
+        ),
+        {"type": "response.completed", "response": _responses_body([_TEXT_OUTPUT])},
+    ]
+    stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+    wire.replies = [
+        httpx.Response(200, text=stream, headers={"content-type": "text/event-stream"})
+    ]
+    history = MessageHistory([UserMessage("hi")])
+    *deltas, final = [item async for item in OpenAILLM("gpt-4o").astream_chat(history)]
+
+    assert wire.requests[-1].url.path == RESPONSES
+    assert deltas == ["o", "k"]
+    assert final.message.text == "ok"
+    assert final.message_info.output_tokens == 2
 
 
 def test_chat_only_setting_warns_by_default_and_fails_on_responses(caplog):
@@ -148,5 +355,10 @@ def test_chat_only_setting_warns_by_default_and_fails_on_responses(caplog):
         OpenAILLM("gpt-4o", seed=1, endpoint="responses")
 
 
-def test_model_name_has_no_routing_prefix():
+def test_model_name_has_no_routing_prefix(wire):
+    class _Unprefixed(OpenAILLM):
+        def full_model_name(self, model_name: str) -> str:
+            return model_name
+
     assert OpenAILLM("gpt-4o").model_name() == "openai/gpt-4o"
+    assert wire.send(_Unprefixed("gpt-4o"))[0] == RESPONSES
