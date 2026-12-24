@@ -14,7 +14,11 @@ from pydantic import BaseModel
 
 from railtracks.built_nodes._types import ModelSource
 from railtracks.built_nodes.llm.model_invoker import ModelInvoker
-from railtracks.built_nodes.llm.response import StringResponse, StructuredResponse
+from railtracks.built_nodes.llm.response import (
+    LLMResponse,
+    StringResponse,
+    StructuredResponse,
+)
 from railtracks.exceptions.errors import (
     LLMAuthenticationError,
     LLMError,
@@ -39,6 +43,7 @@ from railtracks.llm.message import (
     ToolMessage,
     UserMessage,
     UserPart,
+    content_attachments,
     is_part_sequence,
 )
 from railtracks.llm.models._litellm_wrapper import classify_provider_error
@@ -219,7 +224,9 @@ async def run_tools(
     message_history.extend(tool_messages)
 
 
-async def invoke_tools(tool_calls: list[ToolCall], tool_nodes: list[type[Node]]):
+async def invoke_tools(
+    tool_calls: list[ToolCall], tool_nodes: list[type[Node]]
+) -> list[ToolMessage]:
     contracts = []
 
     for tool_call in tool_calls:
@@ -227,19 +234,48 @@ async def invoke_tools(tool_calls: list[ToolCall], tool_nodes: list[type[Node]])
         contracts.append(contract)
 
     tool_results = await asyncio.gather(*contracts, return_exceptions=True)
-    stringified_results = [
-        (
-            str(x)
-            if not isinstance(x, Exception)
-            else f"There was an error during tool execution: {repr(x)}"
+    return [
+        ToolMessage(
+            (
+                f"There was an error during tool execution: {repr(result)}"
+                if isinstance(result, Exception)
+                else tool_result_content(result)
+            ),
+            tool_call_id=tool_call.identifier,
+            name=tool_call.name,
         )
-        for x in tool_results
+        for tool_call, result in zip(tool_calls, tool_results)
     ]
 
-    return [
-        ToolMessage(result, tool_call_id=tool_call.identifier, name=tool_call.name)
-        for tool_call, result in zip(tool_calls, stringified_results)
-    ]
+
+def tool_result_content(result: object) -> list[UserPart]:
+    """Turn what a tool returned into the content of its `ToolMessage`.
+
+    An `Attachment`, or a list holding at least one, is kept as parts so the model sees
+    the media; list items that are neither text nor attachments become their `str`. An
+    agent's reply that holds attachments is kept too, so a sub-agent's media reaches the
+    agent that called it. Anything else becomes its `str`, as a tool result always has.
+
+    Args:
+        result: The tool's return value.
+
+    Returns:
+        The tool message's content.
+    """
+    if isinstance(result, LLMResponse):
+        content = result.content
+        if isinstance(content, list) and content_attachments(content):
+            return [part for part in content if isinstance(part, (str, Attachment))]
+    elif isinstance(result, Attachment):
+        return [result]
+    elif is_part_sequence(result) and any(
+        isinstance(part, Attachment) for part in result
+    ):
+        return [
+            part if isinstance(part, (str, Attachment)) else str(part)
+            for part in result
+        ]
+    return [str(result)]
 
 
 async def invoke_tool(tool_call: ToolCall, tool_nodes: list[type[Node]]):

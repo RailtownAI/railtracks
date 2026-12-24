@@ -631,6 +631,20 @@ def content_text(content: object) -> str:
     return _TEXT_SEPARATOR.join(part for part in parts if isinstance(part, str))
 
 
+def _record_parts(
+    parts: Sequence[ContentPart], media: MediaSink | None
+) -> list[dict[str, Any] | ToolCall]:
+    """Describe parts for the event record, in order: text parts, media parts and tool calls."""
+    return [
+        part.to_event_record(media)
+        if isinstance(part, Attachment)
+        else {"type": "text", "text": part}
+        if isinstance(part, str)
+        else part
+        for part in parts
+    ]
+
+
 def content_attachments(content: object) -> list[Attachment]:
     """Return the attachments in a message's content, in order, or `[]` when it has none."""
     parts = _parts_of(content) or []
@@ -891,13 +905,7 @@ class UserMessage(_PromptMessage[UserPart, Role.user]):
         """
         if not self.attachments:
             return self.encode()
-        parts: list[dict[str, Any]] = []
-        for part in self._content:
-            if isinstance(part, Attachment):
-                parts.append(part.to_event_record(media))
-            elif isinstance(part, str):
-                parts.append({"type": "text", "text": part})
-        return {"role": self.role.value, "content": parts}
+        return {"role": self.role.value, "content": _record_parts(self._content, media)}
 
 
 class SystemMessage(_PromptMessage[str, Role.system]):
@@ -1004,6 +1012,27 @@ class AssistantMessage(Message[_T, Role.assistant], Generic[_T]):
 
         return encoded
 
+    def to_event_record(self, media: MediaSink | None) -> dict[str, Any]:
+        """Describe this message for the event record.
+
+        Matches `encode()` when the message has no attachments. Otherwise `content` lists
+        the parts in order, as for `UserMessage.to_event_record`, tool calls included.
+
+        Args:
+            media: Where to store attachment bytes under their hash, or None to store
+                nothing.
+
+        Returns:
+            The message, with its parts as `content` when it has attachments.
+        """
+        encoded = self.encode()
+        parts = _parts_of(self._content)
+        if parts is None or not self.attachments:
+            return encoded
+        encoded.pop("text", None)
+        encoded["content"] = _record_parts(parts, media)
+        return encoded
+
 
 class ToolMessage(Message[list[UserPart], Role.tool]):
     """
@@ -1096,3 +1125,21 @@ class ToolMessage(Message[list[UserPart], Role.tool]):
                 "result": encode_content(self._content),
             },
         }
+
+    def to_event_record(self, media: MediaSink | None) -> dict[str, Any]:
+        """Describe this message for the event record.
+
+        Matches `encode()` when the result has no attachments. Otherwise `result` lists
+        the parts in order, as for `UserMessage.to_event_record`.
+
+        Args:
+            media: Where to store attachment bytes under their hash, or None to store
+                nothing.
+
+        Returns:
+            The message, with the result's text and media parts when it has attachments.
+        """
+        encoded = self.encode()
+        if self.attachments:
+            encoded["content"]["result"] = _record_parts(self._content, media)
+        return encoded

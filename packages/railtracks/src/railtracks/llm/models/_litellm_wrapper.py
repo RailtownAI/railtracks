@@ -83,6 +83,7 @@ from ._model_exception_base import (
     MutuallyExclusiveHyperparametersError,
     UnsupportedHyperparameterError,
 )
+from ._tool_media import move_tool_media
 
 # Nest under the "RT" logger tree so RT's handlers/config apply, without importing
 # railtracks.utils upward (the llm package is deliberately isolated).
@@ -284,6 +285,14 @@ _CONTENT_PART_BUILDERS: Dict[Modality, Callable[[Attachment], Dict[str, Any]]] =
     "video": _file_part,
     "document": _file_part,
     "file": _file_part,
+}
+
+
+# Reads litellm's catalog for a modality. Video and other files have no such flag.
+_CATALOG_SUPPORT: Dict[Modality, Callable[[str], bool]] = {
+    "image": litellm.supports_vision,
+    "audio": litellm.supports_audio_input,
+    "document": litellm.utils.supports_pdf_input,
 }
 
 
@@ -608,6 +617,10 @@ class LiteLLMWrapper(ModelBase, ABC):
         {"image", "document"}
     )
 
+    # Modalities the provider takes inside a tool result. Other tool-returned media goes
+    # in a user message after the tool results, since OpenAI's tool results are text only.
+    _TOOL_RESULT_MODALITIES: ClassVar[frozenset[Modality]] = frozenset()
+
     def __init__(
         self,
         model_name: str,
@@ -778,7 +791,17 @@ class LiteLLMWrapper(ModelBase, ABC):
             overloads narrow the return type from the `stream` literal.
         """
         start_time = time.time()
-        litellm_messages = [self._to_litellm_message(m) for m in messages]
+        litellm_messages = [
+            self._to_litellm_message(m)
+            for m in move_tool_media(
+                messages,
+                kept=self._TOOL_RESULT_MODALITIES,
+                accepted=frozenset(
+                    m for m in self._ACCEPTED_MODALITIES if self._model_takes(m)
+                ),
+                model_name=self._model_name,
+            )
+        ]
         merged = self._base_completion_kwargs()
 
         if response_format is not None:
@@ -1449,17 +1472,24 @@ class LiteLLMWrapper(ModelBase, ABC):
                 attachment.mime_type,
                 f"{type(self).__name__} sends {accepted} attachments, not {modality}.{hint}",
             )
-        # Models missing from litellm's catalog (custom deployments) skip the check.
-        if (
-            modality == "document"
-            and _model_in_litellm_catalog(self._model_name)
-            and not litellm.utils.supports_pdf_input(self._model_name)
-        ):
+        if modality == "document" and not self._model_takes(modality):
             raise ValueError(
                 f"Model {self._model_name!r} does not support PDF attachments. "
                 "Use a PDF-capable model or render the PDF pages to images first."
             )
         return _CONTENT_PART_BUILDERS[modality](attachment)
+
+    def _model_takes(self, modality: Modality) -> bool:
+        """Return whether litellm's catalog lists the model with this modality.
+
+        Models missing from the catalog, such as custom deployments, pass.
+        """
+        supports = _CATALOG_SUPPORT.get(modality)
+        return (
+            supports is None
+            or not _model_in_litellm_catalog(self._model_name)
+            or supports(self._model_name)
+        )
 
     def _to_litellm_message(self, msg: Message) -> Dict[str, Any]:
         """
