@@ -708,6 +708,23 @@ class LiteLLMWrapper(ModelBase, ABC):
                 kwargs[name] = value
         return kwargs
 
+    def _route_request(self, params: Dict[str, Any], *, has_tools: bool) -> str:
+        """Choose where one call goes, adjusting `params` in place to suit.
+
+        Args:
+            params: The completion kwargs for this call.
+            has_tools: Whether the call offers tools to the model.
+
+        Returns:
+            The litellm model string to send the call to.
+        """
+        reasoning_effort = default_reasoning_effort_for_tools(
+            self._model_name, params.get("reasoning_effort"), has_tools=has_tools
+        )
+        if reasoning_effort is not None:
+            params["reasoning_effort"] = reasoning_effort
+        return self._model_name
+
     @overload
     def _invoke(
         self,
@@ -788,13 +805,7 @@ class LiteLLMWrapper(ModelBase, ABC):
             litellm_tools = [_to_litellm_tool(t) for t in tools]
             merged["tools"] = litellm_tools
 
-        effective_reasoning_effort = default_reasoning_effort_for_tools(
-            self._model_name,
-            merged.get("reasoning_effort"),
-            has_tools=tools is not None,
-        )
-        if effective_reasoning_effort is not None:
-            merged["reasoning_effort"] = effective_reasoning_effort
+        request_model = self._route_request(merged, has_tools=tools is not None)
 
         if stream:
             # Some providers (e.g. Anthropic) only emit a usage chunk when this is set;
@@ -803,7 +814,7 @@ class LiteLLMWrapper(ModelBase, ABC):
 
         def completion_function():
             return litellm.completion(
-                model=self._model_name,
+                model=request_model,
                 messages=litellm_messages,
                 stream=stream,
                 **merged,

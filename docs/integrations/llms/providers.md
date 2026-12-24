@@ -33,3 +33,27 @@ Take a look at the examples below to see how using different providers look for 
     
 ??? info "Environment Variables Configuration"
     Make sure you set the appropriate environment variable keys for your specific provider. By default, Railtracks uses the [`python-dotenv`](https://pypi.org/project/python-dotenv/) framework to load environment variables from a `.env` file.
+
+## OpenAI: Responses and Chat Completions
+
+`OpenAILLM` calls OpenAI's [Responses API](https://developers.openai.com/api/reference/resources/responses) by default. It uses the older Chat Completions API only when a call needs it:
+
+| Chat Completions is used for | Why |
+|---|---|
+| A custom `api_base`, or `OPENAI_BASE_URL` pointing somewhere other than OpenAI | Many compatible servers only offer Chat Completions |
+| Audio and search models, such as `gpt-audio-1.5` | They need Chat Completions |
+| `frequency_penalty`, `presence_penalty`, `seed`, `stop`, `n`, `logprobs`, `logit_bias`, `prediction`, `audio` or `modalities` | The Responses API has no equivalent, so Railtracks logs a warning and keeps the setting working |
+
+To choose the API yourself, pass `endpoint`:
+
+```python
+llm = rt.llm.OpenAILLM("gpt-6-luna", endpoint="chat_completions")
+```
+
+`endpoint="responses"` also works with a custom `api_base`, if your server supports it. Combining it with one of the settings above raises `UnsupportedHyperparameterError`.
+
+!!! info "Stored requests"
+    OpenAI stores Responses API requests unless told not to. Railtracks sends `store=False` on this route. Pass `store=True` to `OpenAILLM` to keep them.
+
+!!! warning "Tools and reasoning on Chat Completions"
+    OpenAI doesn't allow function tools together with reasoning on Chat Completions for `gpt-5.4` and newer. If you choose `chat_completions` and don't set `reasoning_effort`, calls with tools run without reasoning. If you do set it, those calls go to the Responses API.

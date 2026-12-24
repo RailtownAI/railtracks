@@ -23,6 +23,8 @@ The code remains the same as [LLM Providers](providers.md) with the provider nam
     - `azure/<deployment>` — Azure OpenAI Service route. The string after the slash is the deployment name you chose in the portal and can be anything (e.g. `azure/my-gpt-5-deployment`).
     - `azure_ai/<model>` — Azure AI Foundry model-inference route. The string after the slash is a model identifier from Foundry's catalog (e.g. `azure_ai/deepseek-r1`).
 
+    Azure OpenAI deployments use Chat Completions by default. To use the Responses API, add `responses/` before the deployment name (e.g. `azure/responses/my-gpt-5-deployment`). Azure stores those requests unless you also pass `store=False`.
+
 === "Ollama"
     ```python
     --8<-- "docs/scripts/providers.py:ollama"
@@ -50,6 +52,8 @@ The code remains the same as [LLM Providers](providers.md) with the provider nam
     ```python
     --8<-- "docs/scripts/providers.py:openaicompat"
     ```
+
+    These endpoints use Chat Completions by default. If yours supports the Responses API, add `responses/` before the model name (e.g. `responses/gpt-6-luna`).
 
 === "Apple Foundation Model"
     ```python
