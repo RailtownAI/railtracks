@@ -193,20 +193,20 @@ class Publisher(Generic[_T]):
                 name=listener_name,
             )
 
-            while True:
-                try:
-                    await asyncio.wait_for(listener_event.wait(), timeout=self.timeout)
-                    break
-                except asyncio.TimeoutError:
-                    pass
-
-                if not self._running:
-                    raise ValueError(
-                        "Listener has been killed before receiving the correct message."
-                    )
-
+            try:
+                while not listener_event.is_set():
+                    try:
+                        await asyncio.wait_for(
+                            listener_event.wait(), timeout=self.timeout
+                        )
+                    except asyncio.TimeoutError:
+                        if not self._running:
+                            raise ValueError(
+                                "Listener has been killed before receiving the correct message."
+                            )
+            finally:
+                self.unsubscribe(sub_id)
             unwrapped_returned_result: _T = returnable_result.result()
-            self.unsubscribe(sub_id)
             return result_mapping(unwrapped_returned_result)
 
         return await single_listener()

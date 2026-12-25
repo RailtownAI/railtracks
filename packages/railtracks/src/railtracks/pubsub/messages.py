@@ -9,6 +9,7 @@ from railtracks.nodes.nodes import Node, NodeState
 if TYPE_CHECKING:
     from railtracks.context.scope_link import ScopeLink
     from railtracks.context.session_context import ScopeEntry
+    from railtracks.context.stream import StreamTasks
 
 # RT specific imports
 
@@ -136,6 +137,7 @@ class RequestCreation(RequestCompletionMessage):
             `rt.astream`): its LLM node writes each token chunk directly onto this queue, which
             the `Stream` handle drains. Frame-local — it applies only to the node created by
             this request, never to its children (nested `rt.call` children run buffered).
+        stream_tasks: Cancellation scope shared by a streamed request and its children.
     """
 
     def __init__(
@@ -150,6 +152,7 @@ class RequestCreation(RequestCompletionMessage):
         args,
         kwargs,
         stream_queue: asyncio.Queue[Any] | None = None,
+        stream_tasks: StreamTasks | None = None,
     ):
         self.current_node_id = current_node_id
         self.current_run_id = current_run_id
@@ -160,6 +163,7 @@ class RequestCreation(RequestCompletionMessage):
         self.args = args
         self.kwargs = kwargs
         self.stream_queue = stream_queue
+        self.stream_tasks = stream_tasks
 
     def __repr__(self):
         return (

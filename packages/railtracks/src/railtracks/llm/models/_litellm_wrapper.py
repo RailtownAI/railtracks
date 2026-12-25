@@ -10,6 +10,7 @@ import threading
 import time
 import wave
 from abc import ABC
+from contextlib import aclosing
 from json import JSONDecodeError
 from typing import (
     Any,
@@ -901,6 +902,8 @@ class LiteLLMWrapper(ModelBase, ABC):
         network stream object is never touched from more than one thread), marshaling each item
         or a terminal `_STREAM_DONE` / exception  back to the loop thread via `queue`.
         """
+        if stop.is_set():
+            return
         try:
             gen = make_stream()
         except BaseException as exc:  # noqa: BLE001 - marshaled to the consumer
@@ -1183,10 +1186,12 @@ class LiteLLMWrapper(ModelBase, ABC):
             assert isinstance(raw, CustomStreamWrapper), (
                 f"did not return streamed response, instead {type(raw)}"
             )
-            return self._stream_handler_base(raw, start_time)
+            with raw:
+                return (yield from self._stream_handler_base(raw, start_time))
 
-        async for item in self._bridge_sync_stream(_open):
-            yield item
+        async with aclosing(self._bridge_sync_stream(_open)) as stream:
+            async for item in stream:
+                yield item
 
     async def _astream_chat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
@@ -1196,10 +1201,12 @@ class LiteLLMWrapper(ModelBase, ABC):
             assert isinstance(raw, CustomStreamWrapper), (
                 f"did not return streamed response, instead {type(raw)}"
             )
-            return self._stream_handler_base(raw, start_time)
+            with raw:
+                return (yield from self._stream_handler_base(raw, start_time))
 
-        async for item in self._bridge_sync_stream(_open):
-            yield item
+        async with aclosing(self._bridge_sync_stream(_open)) as stream:
+            async for item in stream:
+                yield item
 
     async def _astream_structured(
         self, messages: MessageHistory, schema: Type[BaseModel]
@@ -1211,10 +1218,12 @@ class LiteLLMWrapper(ModelBase, ABC):
             assert isinstance(raw, CustomStreamWrapper), (
                 f"did not return streamed response, instead {type(raw)}"
             )
-            return self._stream_handler_base(raw, start_time, schema)
+            with raw:
+                return (yield from self._stream_handler_base(raw, start_time, schema))
 
-        async for item in self._bridge_sync_stream(_open):
-            yield item
+        async with aclosing(self._bridge_sync_stream(_open)) as stream:
+            async for item in stream:
+                yield item
 
     def supports_streamed_tool_calling(self) -> bool:
         """Whether litellm can stream tool calls for this model.

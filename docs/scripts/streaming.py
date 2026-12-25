@@ -25,6 +25,15 @@ async def main_await():
 # --8<-- [end: astream_await]
 
 
+# --8<-- [start: astream_close]
+async def preview():
+    async with rt.astream(Poet, user_input="Write a short poem about rain.") as stream:
+        async for chunk in stream:
+            print(chunk, end="", flush=True)
+            break  # Leaving the context closes the unfinished run.
+# --8<-- [end: astream_close]
+
+
 # --8<-- [start: astream_nested]
 # rt.astream targets an agent node; use it inside a @function_node and drive the
 # outer node with rt.call. Each stream is independent, so concurrent streams simply

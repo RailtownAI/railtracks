@@ -11,6 +11,7 @@ from unittest.mock import PropertyMock, patch
 
 import litellm
 import pytest
+from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 from litellm.types.utils import (
     ChatCompletionDeltaToolCall,
     Delta,
@@ -711,6 +712,47 @@ class TestAsyncStreaming:
         assert final is not None
         assert isinstance(final.message.content, ExampleSchema)
         assert final.message.content.field == "VAL"
+
+    @pytest.mark.asyncio
+    async def test_cancel_closes_provider_on_the_stream_worker(
+        self, mock_litellm_wrapper
+    ):
+        wrapper = mock_litellm_wrapper()
+        release = threading.Event()
+        closed = threading.Event()
+        threads = []
+
+        def chunks(_):
+            threads.append(threading.get_ident())
+            yield _delta_chunk(content="first")
+            release.wait(5)
+            yield _delta_chunk(content="second")
+
+        def close(_):
+            threads.append(threading.get_ident())
+            closed.set()
+
+        seen = asyncio.Event()
+
+        async def read():
+            async for _ in wrapper.astream_chat(MessageHistory([UserMessage("hi")])):
+                seen.set()
+
+        with (
+            patch.object(CustomStreamWrapper, "__iter__", chunks),
+            patch.object(CustomStreamWrapper, "close", close),
+        ):
+            reader = asyncio.create_task(read())
+            try:
+                await asyncio.wait_for(seen.wait(), timeout=2)
+                reader.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await reader
+            finally:
+                release.set()
+            assert await asyncio.to_thread(closed.wait, 2)
+            assert len(threads) == 2 and threads[0] == threads[1]
+            assert threads[0] != threading.get_ident()
 
     @pytest.mark.asyncio
     async def test_astream_chat_early_break_is_clean(self, mock_litellm_wrapper):

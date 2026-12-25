@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
+from types import TracebackType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -21,6 +21,7 @@ from railtracks.context.central import (
     is_context_active,
     is_context_present,
 )
+from railtracks.context.stream import StreamTasks, bind_stream, current_stream
 from railtracks.exceptions import GlobalTimeOutError, NodeCreationError
 from railtracks.pubsub.messages import RequestCompletionMessage
 from railtracks.pubsub.utils import output_mapping
@@ -61,15 +62,12 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
 
     A `Stream` is also awaitable: `await stream` runs it to completion (discarding unread
     chunks) and returns the final result, which is useful when you break out of iteration
-    early but still want the result. The run always finishes; breaking does not cancel it.
+    early but still want the result. A plain `break` leaves the run going.
 
-    The run is driven by a task the `Stream` owns, so it opens and closes its session
-    whatever the reader does: a stream that is broken out of and never read again still
-    finishes and closes its run. Cancelling the reader while it waits for the next chunk
-    ends the run the way cancelling `await rt.call(...)` does: the run is recorded as
-    failed and its session closed, but work already in flight, such as a model call,
-    still finishes in the background. A cancellation landing elsewhere in the
-    `async for` body never reaches the stream, so the run finishes normally.
+    Use `async with rt.astream(...) as stream` to stop an unfinished run on exit, or
+    call `await stream.aclose()`. Cancelling a reader waiting for a chunk also closes
+    the stream. Cancellation inside the loop body requires the context manager or an
+    explicit close. A synchronous tool already executing may finish in its thread.
 
     If the node raises, the exception propagates out of the `async for` loop (or the
     `await`), exactly like `rt.call`.
@@ -109,6 +107,7 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
 
         self._queue: asyncio.Queue[tuple[str, Any]] | None = None
         self._driver: asyncio.Task[None] | None = None
+        self._tasks = StreamTasks()
         self._finished = False
         self._result: Any = _UNSET
         self._error: BaseException | None = None
@@ -124,21 +123,54 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
 
     # ------------------------------------------------------------------ lifecycle
 
+    async def __aenter__(self) -> Stream[_TOutput]:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Stop an unfinished run and wait for teardown. Repeated closes are safe.
+
+        A cancelled stream yields no more chunks and raises `asyncio.CancelledError`
+        on result access. A completed run keeps its result or exception.
+        """
+        self._finished = True
+        driver = self._driver
+        if not self._closed and not self._tasks.cancelled:
+            self._error = asyncio.CancelledError("Stream cancelled")
+            self._tasks.cancel()
+            if driver is not None:
+                driver.cancel("Stream cancelled")
+        if driver is not None:
+            # Concurrent close callers must not cancel teardown a second time.
+            await asyncio.shield(asyncio.gather(driver, return_exceptions=True))
+            self._queue = None
+
     def _launch(self) -> asyncio.Queue[tuple[str, Any]]:
         """Starts the task that drives the run on first iteration; returns the queue the
         reader takes chunks from."""
         if self._queue is None:
-            self._queue = asyncio.Queue()
+            queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+            self._queue = queue
             driver = asyncio.create_task(self._drive(), name="rt.astream driver")
             _drivers.add(driver)
             driver.add_done_callback(_drivers.discard)
+            # Wake the reader even if cancellation preceded the driver's first step.
+            driver.add_done_callback(lambda _: queue.put_nowait(("done", None)))
             self._driver = driver
+            parent = current_stream.get()
+            if parent is not None:
+                parent.track(driver)
         return self._queue
 
     async def _drive(self) -> None:
-        """Runs the node to completion and closes the run, then puts the terminal
-        ("done", None) marker on the queue. Runs in its own task, so the session it opens
-        never lands in the reader's context."""
+        """Run the node in a separate task so its session stays out of the reader's context."""
         assert self._queue is not None
         try:
             done = await self._start()
@@ -161,6 +193,7 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
             self._result = output_mapping(done.result())
         except BaseException as e:
             self._error = e
+            self._tasks.cancel()
             if isinstance(e, asyncio.CancelledError):
                 raise
         finally:
@@ -168,8 +201,6 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
                 await self._cleanup()
             except Exception:
                 logger.exception("Failed to close the stream's run cleanly.")
-            finally:
-                self._queue.put_nowait(("done", None))
 
     async def _start(self) -> asyncio.Future[RequestCompletionMessage]:
         """Subscribes for the run's completion, then publishes the entry request with its
@@ -204,11 +235,11 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
 
         # token chunks are written onto the queue directly by the streamed frame's LLM node
         # (via the frame-local queue carried in its context)
-        await publisher.publish(
-            request_creation(
+        with bind_stream(self._tasks):
+            request = request_creation(
                 self._request_id, self._node, self._args, self._kwargs, self._queue
             )
-        )
+        await publisher.publish(request)
         return done
 
     async def _cleanup(self) -> None:
@@ -226,6 +257,8 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
         if not self._closed:
             self._closed = True
             try:
+                if self._tasks.cancelled:
+                    await self._tasks.wait_closed()
                 if self._top_level_start is not None:
                     await end_top_level(self._top_level_start, self._error)
             finally:
@@ -247,15 +280,11 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
         try:
             kind, payload = await queue.get()
         except asyncio.CancelledError:
-            # the reader was cancelled (e.g. a client disconnected), so the run is too;
-            # wait for the run to close before the cancellation reaches the caller
-            assert self._driver is not None
-            self._driver.cancel()
-            self._finished = True
-            with contextlib.suppress(BaseException):
-                await self._driver
+            await self.aclose()
             raise
 
+        if self._finished:
+            raise StopAsyncIteration
         if kind == "chunk":
             return payload
 
@@ -311,7 +340,8 @@ def astream(
     Async-iterate the returned `Stream` for token chunks and read `.result` for the final
     return value, or `await` it directly when you only want the result. Streaming is
     frame-local: only the node invoked here streams its LLM responses; nested `rt.call`
-    children run buffered.
+    children run buffered. Use `async with rt.astream(...) as stream` to cancel an
+    unfinished run on exit, or call `await stream.aclose()` explicitly.
 
     Args:
         node_: The agent node class to invoke (built with `rt.agent_node(...)`). Only agent

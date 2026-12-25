@@ -2,6 +2,7 @@
 out of, or cancelled. Each case must leave the caller's context clear and no task running."""
 
 import asyncio
+import threading
 
 import pytest
 import railtracks as rt
@@ -78,6 +79,227 @@ async def test_a_fully_read_stream_closes_its_run(writer, mock_llm):
     assert not is_context_present()
     assert await _settle() == []
     assert [e.payload["status"] for e in _completed(writer.events)] == ["success"]
+
+
+async def test_aclose_before_iteration_does_not_start_a_run(writer, mock_llm):
+    stream = rt.astream(_agent(mock_llm()), user_input="go")
+    await stream.aclose()
+    await stream.aclose()
+    assert [chunk async for chunk in stream] == []
+    with pytest.raises(asyncio.CancelledError):
+        await stream
+    assert not writer.events
+
+
+async def test_aclose_after_completion_preserves_result(writer, mock_llm):
+    async with rt.astream(_agent(mock_llm(custom_response="ok")), "go") as stream:
+        result = await stream
+    await stream.aclose()
+    assert stream.result is result
+    assert [e.payload["status"] for e in _completed(writer.events)] == ["success"]
+
+
+async def test_aclose_wakes_a_reader_waiting_for_the_first_chunk(mock_llm):
+    started = asyncio.Event()
+
+    class Waiting(mock_llm):
+        async def _astream_chat(self, messages):
+            started.set()
+            await asyncio.Event().wait()
+            yield "unreachable"
+
+    stream = rt.astream(_agent(Waiting()), "go")
+    pending = asyncio.create_task(anext(stream, None))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    await stream.aclose()
+    assert await asyncio.wait_for(pending, timeout=2) is None
+    assert await _settle() == []
+
+
+async def test_close_does_not_read_past_a_late_chunk(mock_llm):
+    closed = asyncio.Event()
+    resumed = asyncio.Event()
+
+    class LateChunk(mock_llm):
+        async def _astream_chat(self, messages):
+            try:
+                yield "first"
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                yield "late"
+                resumed.set()
+            finally:
+                await asyncio.sleep(0)
+                closed.set()
+
+    stream = rt.astream(_agent(LateChunk()), "go")
+    assert await anext(stream) == "first"
+    await stream.aclose()
+    assert closed.is_set()
+    assert not resumed.is_set()
+
+
+@pytest.mark.parametrize("explicit", [True, False], ids=["aclose", "context-exit"])
+async def test_close_stops_the_provider_before_tool_dispatch(
+    writer, mock_llm, explicit
+):
+    released = asyncio.Event()
+    stopped = asyncio.Event()
+    calls = []
+
+    class Controlled(mock_llm):
+        async def _astream_chat_with_tools(self, messages, tools):
+            calls.append("model")
+            try:
+                yield "first"
+                yield "buffered"
+                try:
+                    await released.wait()
+                except asyncio.CancelledError:
+                    if not explicit:
+                        raise
+                    # A provider can return a late tool call even after cancellation.
+                call = rt.llm.ToolCall(identifier="1", name="mark", arguments={})
+                yield Response(message=AssistantMessage([call]))
+            finally:
+                stopped.set()
+
+    @rt.function_node
+    def mark() -> str:
+        """Record a tool invocation."""
+        calls.append("tool")
+        return "ok"
+
+    agent = rt.agent_node("Controlled", llm=Controlled(), tool_nodes=[mark])
+    try:
+        async with rt.astream(agent, "go") as stream:
+            assert await anext(stream) == "first"
+            if explicit:
+                await asyncio.gather(stream.aclose(), stream.aclose())
+                assert stopped.is_set()
+        assert stopped.is_set()
+        assert [chunk async for chunk in stream] == []
+        with pytest.raises(asyncio.CancelledError):
+            await stream
+        completed = _completed(writer.events)
+        assert len(completed) == 1
+        assert completed[0].payload["status"] == "failure"
+        assert "cancel" in completed[0].payload["error"].lower()
+    finally:
+        released.set()
+    assert await _settle() == []
+    assert calls == ["model"]
+
+
+async def test_close_during_a_tool_stops_the_next_model_turn(mock_llm):
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+    calls = []
+
+    @rt.function_node
+    async def pause() -> str:
+        """Wait for the caller to stop this tool."""
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        return "done"
+
+    class ToolModel(mock_llm):
+        async def _astream_chat_with_tools(self, messages, tools):
+            calls.append("model")
+            yield "calling"
+            call = rt.llm.ToolCall(identifier="1", name="pause", arguments={})
+            yield Response(message=AssistantMessage([call]))
+
+    agent = rt.agent_node("ToolModel", llm=ToolModel(), tool_nodes=[pause])
+    stream = rt.astream(agent, "go")
+    assert await anext(stream) == "calling"
+    await asyncio.wait_for(started.wait(), timeout=2)
+    await stream.aclose()
+    assert stopped.is_set()
+    assert await _settle() == []
+    assert calls == ["model"]
+
+
+async def test_closing_a_nested_stream_leaves_sibling_running(slow_llm):
+    agent = _agent(slow_llm())
+
+    @rt.function_node
+    async def entry() -> str:
+        one = rt.astream(agent, "first")
+        two = rt.astream(agent, "second")
+        assert await asyncio.gather(anext(one), anext(two)) == ["a", "a"]
+        await one.aclose()
+        return (await two).text
+
+    assert await rt.call(entry) == "ab"
+    assert await _settle() == []
+
+
+async def test_sync_tool_can_finish_without_sending_its_result(mock_llm):
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    calls = []
+
+    @rt.function_node
+    def wait_for_release() -> str:
+        """Hold the worker thread until the test releases it."""
+        started.set()
+        release.wait(5)
+        finished.set()
+        return "late result"
+
+    class ToolModel(mock_llm):
+        async def _astream_chat_with_tools(self, messages, tools):
+            calls.append("model")
+            yield "calling"
+            call = rt.llm.ToolCall(
+                identifier="1", name="wait_for_release", arguments={}
+            )
+            yield Response(message=AssistantMessage([call]))
+
+    agent = rt.agent_node("ToolModel", llm=ToolModel(), tool_nodes=[wait_for_release])
+    stream = rt.astream(agent, "go")
+    try:
+        assert await anext(stream) == "calling"
+        assert await asyncio.to_thread(started.wait, 2)
+        await asyncio.wait_for(stream.aclose(), timeout=2)
+        assert not finished.is_set()
+    finally:
+        release.set()
+    assert await asyncio.to_thread(finished.wait, 2)
+    assert await _settle() == []
+    assert calls == ["model"]
+
+
+async def test_cancelling_the_loop_body_closes_the_stream(mock_llm):
+    reading = asyncio.Event()
+    closed = asyncio.Event()
+
+    class Paused(mock_llm):
+        async def _astream_chat(self, messages):
+            try:
+                yield "first"
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+    async def read():
+        async with rt.astream(_agent(Paused()), "go") as stream:
+            async for _ in stream:
+                reading.set()
+                await asyncio.Event().wait()
+
+    reader = asyncio.create_task(read())
+    await asyncio.wait_for(reading.wait(), timeout=2)
+    reader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+    assert closed.is_set()
+    assert await _settle() == []
 
 
 async def test_breaking_out_of_a_stream_still_closes_its_run(writer, mock_llm):
