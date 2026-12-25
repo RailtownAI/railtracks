@@ -218,6 +218,8 @@ class JudgeEvaluator(Evaluator):
                 f"\nYour metric_value must be exactly one of these category "
                 f"names: {category_names}."
             )
+            if metric.shots:
+                system_prompt += self._categorical_shots_text(metric.shots)
         elif isinstance(metric, Numerical):
             system_prompt += f"\n{self._numeric_bounds_text(metric)}"
             if metric.shots:
@@ -227,6 +229,10 @@ class JudgeEvaluator(Evaluator):
             system_prompt += self._template["reasoning"]
 
         return system_prompt
+
+    def _categorical_shots_text(self, shots: list[tuple[str, str]]) -> str:
+        examples = "\n".join(f"- {label}: {example}" for label, example in shots)
+        return f"\nUse these examples to choose the category:\n{examples}\n"
 
     def _numeric_bounds_text(self, metric: Numerical) -> str:
         if metric.min_value is not None and metric.max_value is not None:

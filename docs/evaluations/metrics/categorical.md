@@ -1,17 +1,13 @@
-Categorical metrics are the recommended metrics to use with Evaluators that are themselves an LLM (or another agent). Research has shown that LLMs inherently struggle with context regarding providing a numerical score for tasks therefore categories (ie "labels") are a more reliable metric. 
+# Categorical metrics
 
-In **Railtracks** we mainly use these metrics in [`JudgeEvaluator`](../evaluators/judge_evaluator.md)
+Use a categorical metric when you want a [JudgeEvaluator](../evaluators/judge_evaluator.md) to choose one label for each agent response.
 
 ## Usage
 
-```python
-from railtracks import evaluation as eval
+Set `categories` to the allowed labels. The optional `shots` field gives the judge examples of how to apply those labels. Each pair contains a category name and an example response.
 
-sentiment = eval.metrics.Categorical(
-    name="Sentiment",
-    categories=["Positive", "Negative", "Neutral"],
-    description="Tone of the agent's response.",  # optional
-)
+```python
+--8<-- "docs/scripts/evaluations/categorical.py"
 ```
 
-Pass metrics into a `JudgeEvaluator` to evaluate agent runs against each category.
+Each example's label must match a category name exactly. If you use a `Category` object, use its `name` as the label. You can give several examples for the same category or leave some categories without examples. The judge can still choose any of the configured labels.

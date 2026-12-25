@@ -197,6 +197,33 @@ def test_generate_system_prompt_lists_category_names_with_category_object_input(
     assert "fail" not in instruction_line
 
 
+def test_categorical_shots_appear_once_in_prompt(judge):
+    shots = [
+        ("good", "Confirms the booking"),
+        ("good", "Provides a receipt"),
+        ("bad", "Ignores the request"),
+    ]
+    metric = Categorical(
+        name="Helpfulness",
+        categories=[Category(name="good", status="pass"), "bad", "unsure"],
+        shots=shots,
+    )
+    prompt = judge._generate_system_prompt(metric)
+    assert "good, bad, unsure" in prompt
+    for label, example in shots:
+        assert prompt.count(example) == 1
+        assert f"{label}: {example}" in prompt
+    assert "interpolate" not in prompt
+
+
+@pytest.mark.parametrize("shots", [None, []])
+def test_empty_categorical_shots_leave_prompt_unchanged(judge, shots):
+    metric = Categorical(name="Helpfulness", categories=["good", "bad"], shots=shots)
+    prompt = judge._generate_system_prompt(metric)
+    assert prompt == judge._generate_system_prompt(HELPFULNESS)
+    assert "shots=" not in prompt
+
+
 def test_generate_system_prompt_numerical_bounded():
     llm = make_mock_llm()
     metric = Numerical(name="Usefulness", min_value=0, max_value=10)

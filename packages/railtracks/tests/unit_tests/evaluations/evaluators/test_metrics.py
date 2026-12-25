@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 from railtracks.evaluations.evaluators.metrics import (
     Categorical,
     Category,
@@ -120,6 +121,35 @@ def test_numerical_shot_above_max_raises():
 def test_categorical_stores_categories():
     c = Categorical(name="quality", categories=["good", "bad", "ugly"])
     assert c.categories == ["good", "bad", "ugly"]
+
+
+def test_categorical_shots_round_trip():
+    shots = [("good", "Confirms the booking"), ("good", "Provides a receipt")]
+    metric = Categorical(
+        name="quality",
+        categories=[Category(name="good", status="pass"), "bad"],
+        shots=shots,
+    )
+    assert metric.shots == shots
+    assert metric.pass_categories == ["good"]
+    restored = Categorical.model_validate_json(metric.model_dump_json())
+    assert restored.shots == shots
+    assert restored.identifier == metric.identifier
+
+
+def test_categorical_shot_unknown_label_raises():
+    with pytest.raises(ValidationError, match="unknown"):
+        Categorical(
+            name="quality", categories=["good", "bad"], shots=[("unknown", "No answer")]
+        )
+
+
+def test_categorical_identifier_includes_shots():
+    first = Categorical(name="quality", categories=["good"], shots=[("good", "Clear")])
+    second = Categorical(
+        name="quality", categories=["good"], shots=[("good", "Accurate")]
+    )
+    assert first.identifier != second.identifier
 
 
 def test_categorical_identifier_includes_categories():
