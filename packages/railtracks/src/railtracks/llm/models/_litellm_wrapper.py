@@ -48,7 +48,13 @@ from .._exceptions import (
     RetryError,
 )
 from ..attachment_formats import detect_mime
-from ..content import ToolCall
+from ..builtin_tools import (
+    BuiltInTool,
+    WebSearch,
+    model_rejects_web_search,
+    to_provider_tool,
+)
+from ..content import Citation, ToolCall
 from ..history import MessageHistory
 from ..message import (
     AssistantMessage,
@@ -79,9 +85,11 @@ from ._hyperparameter_support import (
 )
 from ._model_exception_base import (
     AttachmentNotSupportedError,
+    BuiltInToolNotSupportedError,
     ModelError,
     MutuallyExclusiveHyperparametersError,
     UnsupportedHyperparameterError,
+    WebSearchOptionsNotSupportedError,
 )
 
 # Nest under the "RT" logger tree so RT's handlers/config apply, without importing
@@ -304,17 +312,74 @@ def _to_litellm_tool(tool: Tool) -> Dict[str, Any]:
     return litellm_tool
 
 
-def _attach_reasoning(assistant_msg: AssistantMessage, source: Any) -> AssistantMessage:
-    """Copy any reasoning/thinking the provider returned from a litellm message or
-    delta onto the assistant message.
+def _attach_provider_metadata(
+    assistant_msg: AssistantMessage, source: Any
+) -> AssistantMessage:
+    """Copy the reasoning and the citations a provider returned from a litellm message
+    or delta onto the assistant message.
 
-    `reasoning_content` (text) and `thinking_blocks` (signed structured blocks) are
-    only present on `source` when the provider surfaced reasoning, so both are read
-    with `getattr(..., None)`. Returns the same message for convenient chaining.
+    `reasoning_content` (text), `thinking_blocks` (signed structured blocks) and the
+    citations of a built-in search are only present on `source` when the provider
+    surfaced them, so each is read off it defensively. Returns the same message for
+    convenient chaining.
     """
     assistant_msg.reasoning_content = getattr(source, "reasoning_content", None)
     assistant_msg.thinking_blocks = getattr(source, "thinking_blocks", None)
+    assistant_msg.citations = _extend_citations([], source) or None
     return assistant_msg
+
+
+def _citation(raw: Any) -> Citation | None:
+    """One citation from a provider's own citation or annotation entry.
+
+    OpenAI returns `url_citation` annotations, flat on the Responses route and nested
+    under an inner `url_citation` on Chat Completions; Anthropic returns search-result
+    locations. Anything without a url is not a source and is skipped.
+    """
+    fields = raw if isinstance(raw, Mapping) else getattr(raw, "__dict__", {})
+    inner = fields.get("url_citation")
+    if isinstance(inner, Mapping):
+        fields = inner
+    url = fields.get("url")
+    if not isinstance(url, str):
+        return None
+    title = fields.get("title")
+    cited_text = fields.get("cited_text")
+    return Citation(
+        url=url,
+        title=title if isinstance(title, str) else None,
+        cited_text=cited_text if isinstance(cited_text, str) else None,
+    )
+
+
+def _raw_citations(source: Any) -> List[Any]:
+    """The provider's own citation entries on a litellm message or delta, in order.
+
+    Providers place them differently: OpenAI on `annotations`, Anthropic under
+    `provider_specific_fields` as `citations` (grouped per content block when buffered)
+    or a single `citation` per streamed delta.
+    """
+    provider_fields = getattr(source, "provider_specific_fields", None) or {}
+    raw_citations: List[Any] = list(getattr(source, "annotations", None) or [])
+    for group in provider_fields.get("citations") or []:
+        raw_citations.extend(group if isinstance(group, (list, tuple)) else [group])
+    single = provider_fields.get("citation")
+    if single is not None:
+        raw_citations.append(single)
+    return raw_citations
+
+
+def _extend_citations(citations: List[Citation], source: Any) -> List[Citation]:
+    """Add the citations `source` carries that are not collected already.
+
+    A provider restates a source it cited earlier in a later streamed delta, so the
+    same citation is only kept once. Returns the same list for convenient chaining.
+    """
+    for raw in _raw_citations(source):
+        citation = _citation(raw)
+        if citation is not None and citation not in citations:
+            citations.append(citation)
+    return citations
 
 
 def _log_incomplete_finish(finish_reason: str | None, model_name: str) -> None:
@@ -623,6 +688,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         service_tier: str | None = None,
         verbosity: Literal["low", "medium", "high"] | None = None,
         retry_approach: RetryApproach | None = None,
+        builtin_tools: Sequence[BuiltInTool] | None = None,
         **kwargs: Any,
     ):
         """Initialize the litellm-backed model wrapper.
@@ -640,6 +706,10 @@ class LiteLLMWrapper(ModelBase, ABC):
             MutuallyExclusiveHyperparametersError: If two common hyperparameters can't
                 be combined for this provider (currently: Anthropic `temperature` +
                 `top_p`).
+            BuiltInToolNotSupportedError: If a tool in `builtin_tools` has no form on
+                this provider, or litellm's catalog says `model_name` cannot search.
+            WebSearchOptionsNotSupportedError: If `web_search_options` is passed for a
+                model that does not accept it.
 
         Note:
             No client-side validation of hyperparameter *values* is performed —
@@ -659,8 +729,10 @@ class LiteLLMWrapper(ModelBase, ABC):
         self.reasoning_effort = reasoning_effort
         self.service_tier = service_tier
         self.verbosity = verbosity
+        self.builtin_tools: Tuple[BuiltInTool, ...] = tuple(builtin_tools or ())
         self._extra_completion_kwargs = kwargs
         self._validate_common_hyperparameter_support()
+        self._builtin_tool_payloads = self._translate_builtin_tools()
 
     def _validate_common_hyperparameter_support(self) -> None:
         provider = (
@@ -687,6 +759,47 @@ class LiteLLMWrapper(ModelBase, ABC):
                 sorted(conflict),
                 {name: getattr(self, name) for name in conflict},
             )
+
+        if "web_search_options" in self._extra_completion_kwargs:
+            if not is_hyperparameter_supported(
+                self._model_name, provider or "", "web_search_options"
+            ):
+                raise WebSearchOptionsNotSupportedError(self._model_name)
+
+    def _translate_builtin_tools(self) -> Tuple[Dict[str, Any], ...]:
+        """The `builtin_tools` as this provider declares them, in the order they were given.
+
+        Raises:
+            BuiltInToolNotSupportedError: If a tool has no form on this provider, or
+                litellm's catalog says this model cannot run it.
+        """
+        provider = (
+            self.model_provider().lower() if hasattr(self, "model_provider") else ""
+        )
+        payloads: List[Dict[str, Any]] = []
+        for tool in self.builtin_tools:
+            if isinstance(tool, WebSearch) and model_rejects_web_search(
+                self._model_name
+            ):
+                raise BuiltInToolNotSupportedError(
+                    self._model_name,
+                    type(tool).__name__,
+                    "litellm's model catalog says it cannot search the web",
+                )
+            payload = to_provider_tool(tool, provider)
+            if payload is None:
+                raise BuiltInToolNotSupportedError(
+                    self._model_name,
+                    type(tool).__name__,
+                    "railtracks does not translate it for this provider yet; pass the "
+                    "provider's own tool entry as a dict instead",
+                )
+            payloads.append(payload)
+        return tuple(payloads)
+
+    def _completion_model_name(self) -> str:
+        """The model string the call is made with; a provider overrides it to pick a route."""
+        return self._model_name
 
     def _base_completion_kwargs(self) -> Dict[str, Any]:
         """Common kwargs shared by both `_invoke` and `_ainvoke`, merged in only if set."""
@@ -784,9 +897,12 @@ class LiteLLMWrapper(ModelBase, ABC):
         if response_format is not None:
             merged["response_format"] = response_format
 
-        if tools is not None:
-            litellm_tools = [_to_litellm_tool(t) for t in tools]
-            merged["tools"] = litellm_tools
+        if tools is not None or self._builtin_tool_payloads:
+            # The provider's own tools follow the agent's, in the order declared.
+            merged["tools"] = [
+                *(_to_litellm_tool(t) for t in tools or []),
+                *(dict(payload) for payload in self._builtin_tool_payloads),
+            ]
 
         effective_reasoning_effort = default_reasoning_effort_for_tools(
             self._model_name,
@@ -803,7 +919,7 @@ class LiteLLMWrapper(ModelBase, ABC):
 
         def completion_function():
             return litellm.completion(
-                model=self._model_name,
+                model=self._completion_model_name(),
                 messages=litellm_messages,
                 stream=stream,
                 **merged,
@@ -938,6 +1054,8 @@ class LiteLLMWrapper(ModelBase, ABC):
         # Whether any delta carried thinking blocks; gates the post-drain reassembly so a
         # non-reasoning stream never pays for it.
         saw_thinking_blocks = False
+        # Sources a built-in search cited, from the deltas that carry them.
+        citations: List[Citation] = []
 
         # Keep every raw chunk so litellm can reassemble the signed thinking blocks
         # for us once the stream drains (see `_assemble_thinking_blocks`).
@@ -972,6 +1090,7 @@ class LiteLLMWrapper(ModelBase, ABC):
                 accumulated_reasoning += reasoning_delta
             if getattr(choice.delta, "thinking_blocks", None):
                 saw_thinking_blocks = True
+            _extend_citations(citations, choice.delta)
 
             if choice.delta.tool_calls:
                 # Some providers batch several calls into a single delta, so every entry
@@ -1017,6 +1136,7 @@ class LiteLLMWrapper(ModelBase, ABC):
             message_info=message_info,
             reasoning_content=accumulated_reasoning or None,
             thinking_blocks=thinking_blocks,
+            citations=citations or None,
             finish_reason=finish_reason,
             media=media.attachments,
         )
@@ -1055,6 +1175,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         message_info: MessageInfo,
         reasoning_content: str | None = None,
         thinking_blocks: list[dict] | None = None,
+        citations: list[Citation] | None = None,
         finish_reason: str | None = None,
         media: Sequence[Attachment] = (),
     ) -> Response:
@@ -1062,9 +1183,9 @@ class LiteLLMWrapper(ModelBase, ABC):
         Build the final `Response` from what a stream accumulated.
 
         This function handles the normalization of the different response `content` types.
-        Any `reasoning_content`/`thinking_blocks` accumulated from the stream are attached
-        to the built assistant message, and any audio and images become parts of it, as on
-        the non-streaming paths. A plain reply with no text or media whose `finish_reason`
+        Any `reasoning_content`/`thinking_blocks`/`citations` accumulated from the
+        stream are attached to the built assistant message, and any audio and images
+        become parts of it, as on the non-streaming paths. A plain reply with no text or media whose `finish_reason`
         shows it ended early gets `None` content, as the non-streaming paths do, and a
         structured one raises `ModelError` instead of failing to parse.
         """
@@ -1090,6 +1211,7 @@ class LiteLLMWrapper(ModelBase, ABC):
 
         message.reasoning_content = reasoning_content
         message.thinking_blocks = thinking_blocks
+        message.citations = citations
         return Response(message=message, message_info=message_info)
 
     def _is_stream_finished(self, choice) -> bool:
@@ -1238,7 +1360,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         info.finish_reason = finish_reason
         _log_incomplete_finish(finish_reason, self._model_name)
         media, transcript = self._output_media(message)
-        assistant_msg = _attach_reasoning(
+        assistant_msg = _attach_provider_metadata(
             AssistantMessage(
                 content=_turn_content(
                     message["content"],
@@ -1263,7 +1385,9 @@ class LiteLLMWrapper(ModelBase, ABC):
         _log_incomplete_finish(finish_reason, self._model_name)
         _check_structured_finish(finish_reason)
         parsed = schema(**json.loads(message["content"]))
-        assistant_msg = _attach_reasoning(AssistantMessage(content=parsed), message)
+        assistant_msg = _attach_provider_metadata(
+            AssistantMessage(content=parsed), message
+        )
         return Response(message=assistant_msg, message_info=info)
 
     def _chat_with_tools_handler_base(
@@ -1280,7 +1404,7 @@ class LiteLLMWrapper(ModelBase, ABC):
         if not choice.message.tool_calls:
             # A turn without tool calls is a plain reply whatever its finish_reason, as in
             # the streaming path; a cut-off or filtered reply keeps any text it has.
-            assistant_msg = _attach_reasoning(
+            assistant_msg = _attach_provider_metadata(
                 AssistantMessage(
                     content=_turn_content(
                         choice.message.content,
@@ -1302,7 +1426,7 @@ class LiteLLMWrapper(ModelBase, ABC):
 
         # Keep any text the model returned alongside the tool calls (e.g. "I will
         # check the weather in London for you"), it is part of the answer.
-        assistant_msg = _attach_reasoning(
+        assistant_msg = _attach_provider_metadata(
             AssistantMessage(
                 content=_turn_content(
                     choice.message.content,

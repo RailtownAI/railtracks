@@ -79,6 +79,21 @@ class ToolResponse(BaseModel):
         return f"{self.name} -> {self.result}"
 
 
+class Citation(BaseModel):
+    """A source a provider's built-in search cited in the reply it produced."""
+
+    url: str = Field(description="The page the model cited.")
+    title: str | None = Field(
+        default=None, description="The page's title, when the provider reported one."
+    )
+    cited_text: str | None = Field(
+        default=None, description="The passage the model took from the page, if any."
+    )
+
+    def __str__(self):
+        return self.title or self.url
+
+
 _TOutput = TypeVar("_TOutput", str, BaseModel)
 
 

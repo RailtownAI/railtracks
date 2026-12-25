@@ -122,3 +122,25 @@ class MutuallyExclusiveHyperparametersError(ModelError):
                 f"(got {values!r}). Use only one."
             )
         )
+
+
+class BuiltInToolNotSupportedError(ModelError):
+    """Error raised when a model cannot run a built-in tool it was given."""
+
+    def __init__(self, model_name: str, tool_name: str, reason: str):
+        super().__init__(
+            reason=f"Model {model_name} cannot run the built-in tool {tool_name}: {reason}"
+        )
+
+
+class WebSearchOptionsNotSupportedError(ModelError):
+    """Error raised when `web_search_options` is set on a model that does not take it."""
+
+    def __init__(self, model_name: str):
+        super().__init__(
+            reason=(
+                f"Model {model_name} does not accept 'web_search_options'; it would be "
+                "dropped and the model would answer without searching. Ask for the "
+                "provider's own search with builtin_tools=[WebSearch()] instead."
+            )
+        )
