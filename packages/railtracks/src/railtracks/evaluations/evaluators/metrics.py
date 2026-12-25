@@ -1,6 +1,6 @@
 import hashlib
 import json
-from typing import Annotated, Generic, Literal, TypeVar, Union
+from typing import Annotated, ClassVar, Generic, Literal, Self, TypeVar, Union
 
 from pydantic import (
     BaseModel,
@@ -23,6 +23,8 @@ def _json_default(value):
 
 
 class Metric(BaseModel):
+    _str_exclude: ClassVar[set[str]] = {"identifier"}
+
     name: str = Field(description="Name of the metric.")
     metric_type: Literal["Metric"] = Field(
         default="Metric", description="Type of the metric."
@@ -67,8 +69,8 @@ class Metric(BaseModel):
         return self.identifier == other.identifier
 
     def __str__(self) -> str:
-        """Custom string represention excluding the identifier field"""
-        fields = {k: v for k, v in self.model_dump().items() if k != "identifier"}
+        """Format the metric for the judge prompt."""
+        fields = self.model_dump(exclude=self._str_exclude)
         fields_str = ", ".join(f"{k}={repr(v)}" for k, v in fields.items())
         return f"{self.__class__.__name__}({fields_str})"
 
@@ -116,6 +118,24 @@ CategoryLike = Annotated[
 class Categorical(Metric):
     metric_type: Literal["Categorical"] = "Categorical"  # type: ignore[assignment]
     categories: list[CategoryLike]
+    shots: list[tuple[str, str]] | None = Field(
+        default=None,
+        description="Examples for the judge as (category name, example) pairs.",
+    )
+
+    # The judge renders examples separately from the metric description.
+    _str_exclude = Metric._str_exclude | {"shots"}
+
+    @model_validator(mode="after")
+    def validate_shots(self) -> Self:
+        if self.shots:
+            names = set(self.category_names)
+            for label, _ in self.shots:
+                if label not in names:
+                    raise ValueError(
+                        f"Shot label {label!r} must match a configured category"
+                    )
+        return self
 
     @property
     def category_names(self) -> list[str]:
