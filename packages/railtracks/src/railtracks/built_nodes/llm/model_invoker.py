@@ -17,6 +17,7 @@ from railtracks.events.llm import (
 )
 from railtracks.events.send import emit
 from railtracks.exceptions.errors import LLMError
+from railtracks.llm._workers import submit_model_call
 from railtracks.llm.history import MessageHistory
 from railtracks.llm.middleware import ModelMiddleware
 from railtracks.llm.model import ModelBase
@@ -220,15 +221,15 @@ class ModelInvoker:
                 return await _drain_to_queue(model_stream, stream_queue, messages)
 
             if tools is not None and len(tools) > 0:
-                return await asyncio.to_thread(
+                return await submit_model_call(
                     model.chat_with_tools, messages, tools=tools
                 )
             elif schema is not None:
-                return await asyncio.to_thread(
+                return await submit_model_call(
                     model.structured, messages, schema=schema
                 )
             else:
-                return await asyncio.to_thread(model.chat, messages)
+                return await submit_model_call(model.chat, messages)
 
         with self.get_scope_manager().enter_llm_call(model.id):
             return await self._middleware.run(_core_llm_call, messages, schema, tools)

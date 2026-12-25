@@ -47,6 +47,7 @@ from .._exceptions import (
     ProviderTimeoutError,
     RetryError,
 )
+from .._workers import submit_model_call
 from ..attachment_formats import detect_mime
 from ..content import ToolCall
 from ..history import MessageHistory
@@ -104,16 +105,10 @@ litellm.modify_params = True
 litellm.suppress_debug_info = True
 
 
-def _retrieve_worker_exception(task: asyncio.Task[Any]) -> None:
-    """Mark a bridge worker task's failure as retrieved, treating cancellation as nothing to
-    retrieve.
-
-    `Task.exception()` *re-raises* `CancelledError` on a cancelled task instead of returning
-    it. Called from a done-callback, that raise has nowhere to go and asyncio reports it as
-    `Exception in callback` -- a traceback on stderr for a run that otherwise succeeded.
-    """
-    if not task.cancelled():
-        task.exception()
+def _retrieve_worker_exception(worker: asyncio.Future[Any]) -> None:
+    """Retrieve a bridge worker's failure without raising CancelledError in the callback."""
+    if not worker.cancelled():
+        worker.exception()
 
 
 def _process_single_parameter(p: Parameter) -> tuple[str, Dict[str, Any], bool]:
@@ -867,8 +862,8 @@ class LiteLLMWrapper(ModelBase, ABC):
         queue: asyncio.Queue[Any] = asyncio.Queue()
         stop = threading.Event()
 
-        worker = asyncio.ensure_future(
-            asyncio.to_thread(self._pump_sync_stream, make_stream, loop, queue, stop)
+        worker = submit_model_call(
+            self._pump_sync_stream, make_stream, loop, queue, stop
         )
         try:
             while True:
@@ -901,6 +896,9 @@ class LiteLLMWrapper(ModelBase, ABC):
         network stream object is never touched from more than one thread), marshaling each item
         or a terminal `_STREAM_DONE` / exception  back to the loop thread via `queue`.
         """
+        # A stream can be cancelled while it waits for a model worker.
+        if stop.is_set():
+            return
         try:
             gen = make_stream()
         except BaseException as exc:  # noqa: BLE001 - marshaled to the consumer
@@ -1374,21 +1372,20 @@ class LiteLLMWrapper(ModelBase, ABC):
     # ================ START Async LLM calls ===============
     # litellm's async API (`acompletion`) is intentionally not used: its sync counterpart is
     # better maintained and does not leak the noisy logs/warnings the async path is prone to.
-    # The async surface is preserved by running the blocking sync calls on a worker thread
-    # (`asyncio.to_thread`), exactly as the framework's buffered node path already does.
+    # Share the model pool with buffered agent calls and the streaming bridge.
 
     async def _achat(self, messages: MessageHistory) -> Response:
-        return await asyncio.to_thread(self._chat, messages)
+        return await submit_model_call(self._chat, messages)
 
     async def _astructured(
         self, messages: MessageHistory, schema: Type[BaseModel]
     ) -> Response:
-        return await asyncio.to_thread(self._structured, messages, schema)
+        return await submit_model_call(self._structured, messages, schema)
 
     async def _achat_with_tools(
         self, messages: MessageHistory, tools: List[Tool]
     ) -> Response:
-        return await asyncio.to_thread(self._chat_with_tools, messages, tools)
+        return await submit_model_call(self._chat_with_tools, messages, tools)
 
     # ================ END Async LLM calls ===============
 
