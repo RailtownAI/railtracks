@@ -113,7 +113,7 @@ for citation in reply.message.citations or []:
 filtered_llm = rt.llm.OpenAILLM(
     "gpt-6-luna",
     builtin_tools=[
-        {"type": "web_search", "filters": {"allowed_domains": ["fifa.com"]}}
+        {"type": "web_search", "filters": {"allowed_domains": ["docs.python.org"]}}
     ],
 )
 # --8<-- [end: builtin_websearch_raw]

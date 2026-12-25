@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Literal, Mapping, TypeAlias, Union
 
 import litellm
-from litellm.constants import ANTHROPIC_WEB_SEARCH_TOOL_MAX_USES
+
+try:
+    from litellm.constants import ANTHROPIC_WEB_SEARCH_TOOL_MAX_USES
+except ImportError:  # litellm renamed it; these are the values it ships today.
+    ANTHROPIC_WEB_SEARCH_TOOL_MAX_USES = {"low": 1, "medium": 5, "high": 10}
 
 SearchContextSize: TypeAlias = Literal["low", "medium", "high"]
 

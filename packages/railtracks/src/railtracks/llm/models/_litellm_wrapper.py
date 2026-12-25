@@ -907,6 +907,8 @@ class LiteLLMWrapper(ModelBase, ABC):
         effective_reasoning_effort = default_reasoning_effort_for_tools(
             self._model_name,
             merged.get("reasoning_effort"),
+            # #1394 is a conflict with function tools on `/v1/chat/completions`, so the
+            # provider's own tools do not count towards it.
             has_tools=tools is not None,
         )
         if effective_reasoning_effort is not None:
@@ -1185,9 +1187,10 @@ class LiteLLMWrapper(ModelBase, ABC):
         This function handles the normalization of the different response `content` types.
         Any `reasoning_content`/`thinking_blocks`/`citations` accumulated from the
         stream are attached to the built assistant message, and any audio and images
-        become parts of it, as on the non-streaming paths. A plain reply with no text or media whose `finish_reason`
-        shows it ended early gets `None` content, as the non-streaming paths do, and a
-        structured one raises `ModelError` instead of failing to parse.
+        become parts of it, as on the non-streaming paths. A plain reply with no text
+        or media whose `finish_reason` shows it ended early gets `None` content, as the
+        non-streaming paths do, and a structured one raises `ModelError` instead of
+        failing to parse.
         """
         message_info.finish_reason = finish_reason
         structured_response: BaseModel | None = None

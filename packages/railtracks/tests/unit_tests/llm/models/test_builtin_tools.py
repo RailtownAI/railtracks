@@ -5,6 +5,7 @@ litellm's routing, request shape or pricing fails here.
 """
 
 import json
+from typing import get_args
 from unittest.mock import patch
 
 import httpx
@@ -14,7 +15,12 @@ import railtracks as rt
 from litellm.llms.custom_httpx.http_handler import HTTPHandler
 from litellm.types.utils import ModelResponse
 from railtracks.llm import MessageHistory, UserMessage
-from railtracks.llm.builtin_tools import UserLocation, WebSearch, to_provider_tool
+from railtracks.llm.builtin_tools import (
+    SearchContextSize,
+    UserLocation,
+    WebSearch,
+    to_provider_tool,
+)
 from railtracks.llm.models._model_exception_base import (
     BuiltInToolNotSupportedError,
     WebSearchOptionsNotSupportedError,
@@ -237,7 +243,10 @@ def test_builtin_tool_is_offered_without_any_function_tools(provider_call):
 
 def test_raw_tool_entry_is_sent_unchanged(provider_call):
     requests = provider_call(_openai_response())
-    entry = {"type": "web_search", "filters": {"allowed_domains": ["fifa.com"]}}
+    entry = {
+        "type": "web_search",
+        "filters": {"allowed_domains": ["docs.python.org"]},
+    }
     llm = rt.llm.OpenAILLM("gpt-6-luna", api_key="sk-test", builtin_tools=[entry])
 
     _ask(llm)
@@ -287,6 +296,13 @@ def test_raw_tool_entry_is_sent_unchanged(provider_call):
 )
 def test_web_search_translation(tool, provider, expected):
     assert to_provider_tool(tool, provider) == expected
+
+
+@pytest.mark.parametrize("size", get_args(SearchContextSize))
+def test_every_search_context_size_becomes_anthropic_max_uses(size):
+    translated = to_provider_tool(WebSearch(search_context_size=size), "anthropic")
+
+    assert isinstance(translated["max_uses"], int)
 
 
 def test_raw_entry_is_copied_rather_than_shared():
