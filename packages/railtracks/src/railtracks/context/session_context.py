@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -9,6 +9,7 @@ from railtracks.context.scope_link import ScopeLink
 from railtracks.utils.config import ExecutorConfig
 
 if TYPE_CHECKING:
+    from railtracks.nodes.nodes import Node
     from railtracks.pubsub.messages import RequestCompletionMessage
     from railtracks.utils.publisher import Publisher
 
@@ -25,6 +26,7 @@ class ScopeEntry:
     kind: ScopeKind
     id: str
     type_id: str | None = None
+    node_type: type[Node] | None = None
 
     def __post_init__(self):
         if self.kind == ScopeKind.MIDDLEWARE or self.kind == ScopeKind.LLM:
@@ -104,6 +106,14 @@ class SessionContext:
     @property
     def scope(self) -> ScopeLink[ScopeEntry] | None:
         return self._scope
+
+    def bind_node_type(self, node_id: str, node_type: type[Node]) -> None:
+        """Identify the concrete node in this frame without changing shared ancestors."""
+        scope = self._scope
+        if scope and scope.value.kind is ScopeKind.NODE and scope.value.id == node_id:
+            self._scope = ScopeLink(
+                replace(scope.value, node_type=node_type), scope.parent
+            )
 
     @property
     def current_node_id(self) -> ScopeEntry | None:

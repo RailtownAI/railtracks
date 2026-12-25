@@ -1,7 +1,11 @@
 import asyncio
 from typing import Any, Generic, TypeVar
 
-from railtracks.context.central import push_stream_queue
+from railtracks.context.central import (
+    is_context_present,
+    push_stream_queue,
+    safe_get_runner_context,
+)
 from railtracks.nodes.nodes import Node
 
 _TOutput = TypeVar("_TOutput")
@@ -30,6 +34,9 @@ class Task(Generic[_TOutput]):
 
     async def invoke(self):
         """The callable that this task is representing."""
+        if is_context_present():
+            context = safe_get_runner_context().session_context
+            context.bind_node_type(self.node.uuid, type(self.node))
         if self.stream_queue is not None:
             push_stream_queue(self.stream_queue)
 
