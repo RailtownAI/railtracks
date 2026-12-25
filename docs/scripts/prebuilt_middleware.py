@@ -42,6 +42,36 @@ researcher = rt.agent_node(
 
 # --8<-- [end: tool_output_summarizer]
 
+# --8<-- [start: fallback]
+import railtracks as rt
+from railtracks.exceptions import LLMRateLimitError
+from railtracks.prebuilt.middleware import Fallback
+
+backup = rt.agent_node("Backup", llm=rt.llm.EchoLLM())
+
+
+@rt.wrap_llm
+async def rate_limited(call, messages, schema, tools):
+    raise LLMRateLimitError(reason="Rate limit reached")
+
+
+primary = rt.agent_node(
+    "Primary",
+    llm=rt.llm.EchoLLM(),
+    model_middleware=[rate_limited],
+    middleware=[Fallback(backup, on=(LLMRateLimitError,))],
+)
+
+
+def run_fallback() -> str:
+    """Run the rate-limited agent and return its backup's reply."""
+    flow = rt.Flow("demo", primary)
+    return flow.invoke("Hello").text
+
+
+# --8<-- [end: fallback]
+
+
 # --8<-- [start: retry]
 import railtracks as rt
 from railtracks.prebuilt.middleware import Retry
