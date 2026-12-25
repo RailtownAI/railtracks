@@ -64,3 +64,56 @@ class AllowListFetch:
 
 web_search = WebSearchToolSet(fetch=AllowListFetch({"docs.python.org"}))
 # --8<-- [end: websearch_custom_fetch]
+
+# --8<-- [start: builtin_websearch]
+import railtracks as rt
+
+
+def unit_sales(product: str) -> int:
+    """Look up how many units of a product were sold.
+
+    Args:
+        product: The product to look up.
+    Returns:
+        The number of units sold.
+    """
+    return {"skates": 12}.get(product, 0)
+
+
+Analyst = rt.agent_node(
+    name="Analyst",
+    tool_nodes=[rt.function_node(unit_sales)],
+    llm=rt.llm.OpenAILLM("gpt-6-luna", builtin_tools=[rt.llm.WebSearch()]),
+)
+# --8<-- [end: builtin_websearch]
+
+# --8<-- [start: builtin_websearch_options]
+# search from a place, and ask for as much search context as the provider will give
+searching_llm = rt.llm.OpenAILLM(
+    "gpt-6-luna",
+    builtin_tools=[
+        rt.llm.WebSearch(
+            search_context_size="high",
+            user_location=rt.llm.UserLocation(country="CA", city="Vancouver"),
+        )
+    ],
+)
+# --8<-- [end: builtin_websearch_options]
+
+# --8<-- [start: builtin_websearch_citations]
+reply = searching_llm.chat(
+    rt.llm.MessageHistory([rt.llm.UserMessage("What shipped in skating this week?")])
+)
+for citation in reply.message.citations or []:
+    print(f"[{citation.title or citation.url}]({citation.url})")
+# --8<-- [end: builtin_websearch_citations]
+
+# --8<-- [start: builtin_websearch_raw]
+# a built-in tool railtracks has no class for yet, in the provider's own format
+filtered_llm = rt.llm.OpenAILLM(
+    "gpt-6-luna",
+    builtin_tools=[
+        {"type": "web_search", "filters": {"allowed_domains": ["fifa.com"]}}
+    ],
+)
+# --8<-- [end: builtin_websearch_raw]

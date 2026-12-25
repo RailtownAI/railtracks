@@ -2,6 +2,8 @@
 
 A common need for an agent is to look things up on the live web. Railtracks provides a built-in web search tool you can drop into your agent right away.
 
+There are two ways to get there, and they are good at different things. `WebSearchToolSet`, below, is a function tool: it runs in your process, against the search service you choose, and every search is another trip through the agent loop. [The provider's own search](#the-providers-own-search) runs on the provider's side during the model call: it needs no second API key, the model can search several times within one call, and the reply comes back with its sources. Reach for the toolset when the search service, its results or its page fetching have to be yours, and for the provider's search when you just want the model to look things up.
+
 ## Usage
 
 The default web-search backends rely on optional dependencies in the `websearch` extra, so install it before constructing `WebSearchToolSet`:
@@ -70,4 +72,38 @@ For rules of your own, such as an allow-list of sites, wrap `HttpFetch` in your 
 
 ```python
 --8<-- "docs/scripts/websearch.py:websearch_custom_fetch"
+```
+
+## The provider's own search
+
+OpenAI, Anthropic and others can search the web themselves while they answer. Ask for it on the model, and it is offered to the model next to the agent's own tools:
+
+```python
+--8<-- "docs/scripts/websearch.py:builtin_websearch"
+```
+
+The options every provider shares are typed, and translated to each provider's own form:
+
+```python
+--8<-- "docs/scripts/websearch.py:builtin_websearch_options"
+```
+
+`WebSearch` is translated for OpenAI and Anthropic. Any other provider, or a model litellm's catalog says cannot search, raises `BuiltInToolNotSupportedError` when the model is created, rather than answering from memory as if it had searched. For the same reason, `web_search_options` raises `WebSearchOptionsNotSupportedError` on a model that does not accept it, where it would otherwise be dropped on its way out.
+
+### Citations
+
+What the model cites comes back on the reply, buffered and streamed, and OpenAI asks that these be shown as links wherever search results are displayed:
+
+```python
+--8<-- "docs/scripts/websearch.py:builtin_websearch_citations"
+```
+
+Streamed citations arrive as the provider reports them per chunk, which Anthropic does and OpenAI's Responses API does not yet do through litellm; a buffered call returns them on every supported provider.
+
+### Tools without a class
+
+A built-in tool railtracks has no class for yet can be given as a dict, in the provider's own format, and is sent unchanged:
+
+```python
+--8<-- "docs/scripts/websearch.py:builtin_websearch_raw"
 ```
