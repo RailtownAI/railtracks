@@ -129,12 +129,16 @@ class Tool:
             detail: A detailed description of the tool.
             parameters: Parameters attached to this tool; a set or list of Parameter objects, or a dict.
         """
+        if isinstance(parameters, dict) and parameters:
+            # A recursive model's schema has only a $ref and $defs at the root, so the
+            # reference has to be resolved before the shape of the schema is checked.
+            parameters = inline_local_refs(parameters)
+
         parameters = _validate_tool_params(parameters, Parameter)
 
         if (
             isinstance(parameters, dict) and len(parameters) > 0
         ):  # if parameters is a JSON-output_schema, convert into Parameter objects
-            parameters = inline_local_refs(parameters)
             props = parameters["properties"]
             required_fields = list(parameters.get("required", []))
             if not props and required_fields:

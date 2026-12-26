@@ -664,6 +664,16 @@ class TestRecursiveModels:
         (param,) = Tool.from_mcp(mcp_tool).parameters
         assert param.to_json_schema() == self.EXPECTED_TREE
 
+    def test_model_schema_as_the_parameters(self):
+        tool = Tool("save_tree", "Save a tree.", parameters=_Tree.model_json_schema())
+
+        params = {p.name: p for p in tool.parameters}
+        assert set(params) == {"name", "children"}
+        for name, prop in self.EXPECTED_TREE["properties"].items():
+            assert params[name].to_json_schema() == prop
+        assert params["name"].required
+        assert not params["children"].required
+
 
 def test_mcp_ref_wrapped_in_all_of_keeps_the_model():
     """Older pydantic versions write a described model field as a one-item ``allOf``."""
