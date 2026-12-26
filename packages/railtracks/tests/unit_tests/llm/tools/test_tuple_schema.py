@@ -114,3 +114,39 @@ def test_mixed_tuple_schema_rejects_wrong_positions():
     assert not validator.is_valid([1, "a"])
     assert not validator.is_valid(["a"])
     assert not validator.is_valid(["a", 1, 2])
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        Tuple[Tuple[str, int], ...],
+        tuple[tuple[str, int], ...],
+        List[Tuple[str, int]],
+    ],
+)
+def test_variable_length_sequence_of_pairs_keeps_pair_schema(annotation):
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = _schema(annotation)
+    assert schema["items"]["prefixItems"] == [{"type": "string"}, {"type": "integer"}]
+    assert not {"prefixItems", "minItems", "maxItems"} & schema.keys()
+
+    validator = jsonschema.Draft202012Validator(schema)
+    assert validator.is_valid([])
+    assert validator.is_valid([["A", 1], ["B", 2]])
+    assert not validator.is_valid([["A", 1], [2, "B"]])
+    assert not validator.is_valid([["A", 1, 2]])
+
+
+@pytest.mark.parametrize("annotation", [List[list], Tuple[list, ...], List[tuple]])
+def test_untyped_inner_sequence_stays_a_plain_array(annotation):
+    assert _schema(annotation)["items"] == {
+        "type": "array",
+        "description": "The value.",
+    }
+
+
+def test_fixed_tuple_with_untyped_list_member():
+    assert _schema(Tuple[list, int])["prefixItems"] == [
+        {"type": "array"},
+        {"type": "integer"},
+    ]

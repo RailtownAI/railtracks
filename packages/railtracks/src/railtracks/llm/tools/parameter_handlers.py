@@ -224,10 +224,15 @@ class SequenceParameterHandler(ParameterHandler):
                         additional_properties=False,
                     )
                 else:
-                    # Primitive or other single type element
-                    item_param = param_from_python_type(
-                        element_type, f"{param_name}_item", description, True
-                    )
+                    # Nested sequences recurse; primitives and other types map directly
+                    if self._has_element_types(element_type):
+                        item_param = self.create_parameter(
+                            f"{param_name}_item", element_type, description, True
+                        )
+                    else:
+                        item_param = param_from_python_type(
+                            element_type, f"{param_name}_item", description, True
+                        )
                     return ArrayParameter(
                         name=param_name,
                         items=item_param,
@@ -251,6 +256,11 @@ class SequenceParameterHandler(ParameterHandler):
                     max_items=None,
                     additional_properties=False,
                 )
+
+    def _has_element_types(self, annotation: Any) -> bool:
+        # a bare `list`/`tuple` element stays a plain array rather than recursing
+        # into the untyped fallback, which would pin its items to strings
+        return self.can_handle(annotation) and bool(getattr(annotation, "__args__", ()))
 
     def _fixed_tuple_parameter(
         self,
@@ -291,9 +301,12 @@ class SequenceParameterHandler(ParameterHandler):
 
     def _tuple_element_parameter(self, element_type: Any, name: str) -> Parameter:
         """Parameter for one tuple position; nested sequences and models recurse."""
-        for handler in (self, PydanticModelHandler()):
-            if handler.can_handle(element_type):
-                return handler.create_parameter(name, element_type, None, True)
+        if self._has_element_types(element_type):
+            return self.create_parameter(name, element_type, None, True)
+        if PydanticModelHandler().can_handle(element_type):
+            return PydanticModelHandler().create_parameter(
+                name, element_type, None, True
+            )
         return param_from_python_type(element_type, name, None, True)
 
 
