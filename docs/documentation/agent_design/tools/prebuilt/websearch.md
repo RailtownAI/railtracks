@@ -88,7 +88,7 @@ The options every provider shares are typed, and translated to each provider's o
 --8<-- "docs/scripts/websearch.py:builtin_websearch_options"
 ```
 
-`WebSearch` is translated for OpenAI and Anthropic. Any other provider, or a model litellm's catalog says cannot search, raises `BuiltInToolNotSupportedError` when the model is created, rather than answering from memory as if it had searched. For the same reason, `web_search_options` raises `WebSearchOptionsNotSupportedError` on a model that does not accept it, where it would otherwise be dropped on its way out.
+`WebSearch` is translated for OpenAI and Anthropic. Any other provider, or a model litellm's catalog says cannot search, raises `BuiltInToolNotSupportedError` when the model is created, rather than answering from memory as if it had searched. For the same reason, `web_search_options` raises `WebSearchOptionsNotSupportedError` on a model that does not accept it, where it would otherwise be dropped on its way out. Ask for a search both ways at once and it raises `WebSearchDeclaredTwiceError`: litellm appends its translation of `web_search_options` to the tools already in the request, so the provider would be sent the same search tool in two entries. Carry the settings on the tool instead, as `WebSearch(search_context_size="high")`.
 
 ### Citations
 

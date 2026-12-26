@@ -89,6 +89,7 @@ from ._model_exception_base import (
     ModelError,
     MutuallyExclusiveHyperparametersError,
     UnsupportedHyperparameterError,
+    WebSearchDeclaredTwiceError,
     WebSearchOptionsNotSupportedError,
 )
 
@@ -710,6 +711,8 @@ class LiteLLMWrapper(ModelBase, ABC):
                 this provider, or litellm's catalog says `model_name` cannot search.
             WebSearchOptionsNotSupportedError: If `web_search_options` is passed for a
                 model that does not accept it.
+            WebSearchDeclaredTwiceError: If a web search is asked for both in
+                `builtin_tools` and as `web_search_options`.
 
         Note:
             No client-side validation of hyperparameter *values* is performed —
@@ -731,8 +734,25 @@ class LiteLLMWrapper(ModelBase, ABC):
         self.verbosity = verbosity
         self.builtin_tools: Tuple[BuiltInTool, ...] = tuple(builtin_tools or ())
         self._extra_completion_kwargs = kwargs
+        self._validate_web_search_declared_once()
         self._validate_common_hyperparameter_support()
         self._builtin_tool_payloads = self._translate_builtin_tools()
+
+    def _validate_web_search_declared_once(self) -> None:
+        """Reject a web search asked for as a built-in tool and as `web_search_options`.
+
+        litellm appends its translation of `web_search_options` to the tools already in
+        the request, so the provider would be sent the same search tool twice, with the
+        settings on only one of them. Only a `WebSearch` counts here; a raw tool entry
+        is sent exactly as given, and is the caller's to keep consistent.
+
+        Raises:
+            WebSearchDeclaredTwiceError: If both were given.
+        """
+        if "web_search_options" not in self._extra_completion_kwargs:
+            return
+        if any(isinstance(tool, WebSearch) for tool in self.builtin_tools):
+            raise WebSearchDeclaredTwiceError(self._model_name)
 
     def _validate_common_hyperparameter_support(self) -> None:
         provider = (

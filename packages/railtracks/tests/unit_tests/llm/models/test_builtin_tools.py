@@ -23,6 +23,7 @@ from railtracks.llm.builtin_tools import (
 )
 from railtracks.llm.models._model_exception_base import (
     BuiltInToolNotSupportedError,
+    WebSearchDeclaredTwiceError,
     WebSearchOptionsNotSupportedError,
 )
 from railtracks.llm.tools import Parameter, Tool
@@ -333,6 +334,34 @@ def test_web_search_options_on_a_model_that_drops_it_is_rejected():
 def test_web_search_options_is_left_alone_where_the_provider_takes_it():
     llm = rt.llm.AnthropicLLM("claude-sonnet-4-5", web_search_options={})
     assert llm._extra_completion_kwargs["web_search_options"] == {}
+
+
+def test_a_web_search_asked_for_twice_is_rejected_on_creation(provider_call):
+    """litellm would append its `web_search_options` tool beside the one we sent."""
+    requests = provider_call(_anthropic_response())
+
+    with pytest.raises(WebSearchDeclaredTwiceError, match="search_context_size"):
+        rt.llm.AnthropicLLM(
+            "claude-sonnet-4-5",
+            api_key="sk-ant-test",
+            builtin_tools=[WebSearch()],
+            web_search_options={"search_context_size": "high"},
+        )
+
+    assert requests == []
+
+
+def test_a_raw_tool_entry_beside_web_search_options_is_left_to_the_caller():
+    """A raw entry is sent exactly as given, so railtracks does not police the pair."""
+    llm = rt.llm.AnthropicLLM(
+        "claude-sonnet-4-5",
+        builtin_tools=[{"type": "web_search_20250305", "name": "web_search"}],
+        web_search_options={"search_context_size": "high"},
+    )
+
+    assert llm._extra_completion_kwargs["web_search_options"] == {
+        "search_context_size": "high"
+    }
 
 
 def test_citations_are_kept_from_a_buffered_openai_reply(provider_call):

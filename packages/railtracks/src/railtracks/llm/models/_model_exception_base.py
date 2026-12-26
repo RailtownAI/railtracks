@@ -144,3 +144,20 @@ class WebSearchOptionsNotSupportedError(ModelError):
                 "provider's own search with builtin_tools=[WebSearch()] instead."
             )
         )
+
+
+class WebSearchDeclaredTwiceError(ModelError):
+    """Error raised when a web search is asked for as a built-in tool and as
+    `web_search_options` at once."""
+
+    def __init__(self, model_name: str):
+        super().__init__(
+            reason=(
+                f"Model {model_name} was given a web search twice: once in "
+                "builtin_tools=[WebSearch(...)] and once as 'web_search_options'. "
+                "litellm appends its translation of 'web_search_options' to the tools "
+                "already there, so the provider would receive the same search tool in "
+                "two entries. Drop 'web_search_options' and carry its settings on the "
+                "tool, e.g. WebSearch(search_context_size='high')."
+            )
+        )

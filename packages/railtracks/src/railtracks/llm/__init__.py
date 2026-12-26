@@ -41,6 +41,7 @@ from .models._model_exception_base import (
     ModelNotFoundError,
     MutuallyExclusiveHyperparametersError,
     UnsupportedHyperparameterError,
+    WebSearchDeclaredTwiceError,
     WebSearchOptionsNotSupportedError,
 )
 from .providers import ModelProvider
@@ -71,6 +72,7 @@ __all__ = [
     "MutuallyExclusiveHyperparametersError",
     "BuiltInToolNotSupportedError",
     "WebSearchOptionsNotSupportedError",
+    "WebSearchDeclaredTwiceError",
     "Citation",
     "ToolCall",
     "ToolCalls",
