@@ -552,6 +552,11 @@ class _Order(BaseModel):
     gift: Optional[_LineItem] = None
 
 
+class _Tree(BaseModel):
+    name: str
+    children: list["_Tree"] = []
+
+
 class TestNestedModelReferences:
     """A nested model reaches the parsers as a ``$ref`` into ``$defs``."""
 
@@ -616,3 +621,73 @@ class TestNestedModelReferences:
 
         (param,) = Tool.from_mcp(mcp_tool).parameters
         assert param.name == "item"
+
+
+class TestRecursiveModels:
+    """A model that contains itself."""
+
+    EXPECTED_TREE = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "children": {"type": "array", "items": {"type": "object"}, "default": []},
+        },
+        "additionalProperties": False,
+        "required": ["name"],
+    }
+
+    def test_function_argument_model(self):
+        def save_tree(tree: _Tree) -> str:
+            """Save a tree."""
+            return "ok"
+
+        (param,) = Tool.from_function(save_tree).parameters
+        assert param.to_json_schema() == self.EXPECTED_TREE
+
+    def test_function_argument_list_of_models(self):
+        def save_trees(trees: list[_Tree]) -> str:
+            """Save some trees."""
+            return "ok"
+
+        (param,) = Tool.from_function(save_trees).parameters
+        items = param.to_json_schema()["items"]
+        assert items["properties"] == self.EXPECTED_TREE["properties"]
+
+    def test_mcp_input_schema(self):
+        args = create_model("save_treeArguments", tree=(_Tree, ...))
+        mcp_tool = SimpleNamespace(
+            name="save_tree",
+            description="Save a tree.",
+            inputSchema=args.model_json_schema(),
+        )
+
+        (param,) = Tool.from_mcp(mcp_tool).parameters
+        assert param.to_json_schema() == self.EXPECTED_TREE
+
+
+def test_mcp_ref_wrapped_in_all_of_keeps_the_model():
+    """Older pydantic versions write a described model field as a one-item ``allOf``."""
+    mcp_tool = SimpleNamespace(
+        name="send_gift",
+        description="Send a gift.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "gift": {
+                    "allOf": [{"$ref": "#/$defs/_LineItem"}],
+                    "description": "The gift.",
+                }
+            },
+            "required": ["gift"],
+            "$defs": {"_LineItem": _LineItem.model_json_schema()},
+        },
+    )
+
+    (param,) = Tool.from_mcp(mcp_tool).parameters
+    assert param.to_json_schema() == {
+        "type": "object",
+        "properties": {"sku": {"type": "string"}, "qty": {"type": "integer"}},
+        "additionalProperties": False,
+        "description": "The gift.",
+        "required": ["sku", "qty"],
+    }
