@@ -29,7 +29,7 @@ from .attachment_formats import (
     detect_mime,
     detect_mime_from_extension,
 )
-from .content import ToolCall, ToolCalls, ToolResponse
+from .content import Citation, ToolCall, ToolCalls, ToolResponse
 from .context_injection_utils import ValueDict, fill_template
 from .encoding import (
     DEFAULT_MAX_DOWNLOAD_MB,
@@ -973,6 +973,9 @@ class AssistantMessage(Message[_T, Role.assistant], Generic[_T]):
         self.reasoning_content: str | None = None  # human-readable text
         self.thinking_blocks: list[dict[str, Any]] | None = None
 
+        # Sources a provider's built-in search cited, in the order it cited them.
+        self.citations: list[Citation] | None = None
+
     def copy_metadata_from(self, other: Message) -> "AssistantMessage":
         """Copy the provider metadata that lives outside `content` from `other`.
 
@@ -985,6 +988,7 @@ class AssistantMessage(Message[_T, Role.assistant], Generic[_T]):
         self.raw_litellm_message = getattr(other, "raw_litellm_message", None)
         self.reasoning_content = getattr(other, "reasoning_content", None)
         self.thinking_blocks = getattr(other, "thinking_blocks", None)
+        self.citations = getattr(other, "citations", None)
         return self
 
     def encode(self):
@@ -1001,6 +1005,8 @@ class AssistantMessage(Message[_T, Role.assistant], Generic[_T]):
             encoded["reasoning_content"] = self.reasoning_content
         if self.thinking_blocks is not None:
             encoded["thinking_blocks"] = self.thinking_blocks
+        if self.citations is not None:
+            encoded["citations"] = [c.model_dump() for c in self.citations]
 
         return encoded
 

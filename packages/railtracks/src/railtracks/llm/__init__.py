@@ -6,7 +6,8 @@ from ._exceptions import (
     ProviderTimeoutError,
     RetryError,
 )
-from .content import ToolCall, ToolCalls, ToolResponse
+from .builtin_tools import BuiltInTool, UserLocation, WebSearch
+from .content import Citation, ToolCall, ToolCalls, ToolResponse
 from .history import MessageHistory
 from .message import (
     AssistantMessage,
@@ -34,11 +35,13 @@ from .models import (
 )
 from .models._model_exception_base import (
     AttachmentNotSupportedError,
+    BuiltInToolNotSupportedError,
     FunctionCallingNotSupportedError,
     ModelError,
     ModelNotFoundError,
     MutuallyExclusiveHyperparametersError,
     UnsupportedHyperparameterError,
+    WebSearchOptionsNotSupportedError,
 )
 from .providers import ModelProvider
 from .response import MediaChunk, Response, StreamItem
@@ -66,6 +69,9 @@ __all__ = [
     "AttachmentNotSupportedError",
     "UnsupportedHyperparameterError",
     "MutuallyExclusiveHyperparametersError",
+    "BuiltInToolNotSupportedError",
+    "WebSearchOptionsNotSupportedError",
+    "Citation",
     "ToolCall",
     "ToolCalls",
     "ToolResponse",
@@ -80,6 +86,9 @@ __all__ = [
     "MessageHistory",
     "ModelProvider",
     "Tool",
+    "BuiltInTool",
+    "WebSearch",
+    "UserLocation",
     "AnthropicLLM",
     "AppleFMLLM",
     "AzureAILLM",
