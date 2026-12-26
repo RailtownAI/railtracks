@@ -161,8 +161,15 @@ class Stream(Generic[_TOutput], AsyncIterator[Any]):
             driver = asyncio.create_task(self._drive(), name="rt.astream driver")
             _drivers.add(driver)
             driver.add_done_callback(_drivers.discard)
-            # Wake the reader even if cancellation preceded the driver's first step.
-            driver.add_done_callback(lambda _: queue.put_nowait(("done", None)))
+
+            def wake_reader(task: asyncio.Task[None]) -> None:
+                # A parent can cancel the driver before _drive runs its error handler.
+                if task.cancelled() and self._error is None and self._result is _UNSET:
+                    self._error = asyncio.CancelledError("Stream cancelled")
+                    self._finished = True
+                queue.put_nowait(("done", None))
+
+            driver.add_done_callback(wake_reader)
             self._driver = driver
             parent = current_stream.get()
             if parent is not None:

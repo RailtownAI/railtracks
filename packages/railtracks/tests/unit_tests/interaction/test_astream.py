@@ -7,6 +7,7 @@ import threading
 import pytest
 import railtracks as rt
 from railtracks.context.central import is_context_active, is_context_present
+from railtracks.context.stream import StreamTasks, bind_stream
 from railtracks.llm.message import AssistantMessage
 from railtracks.llm.response import Response
 from railtracks.observability import Event, configure, configure_writers
@@ -88,6 +89,27 @@ async def test_aclose_before_iteration_does_not_start_a_run(writer, mock_llm):
     assert [chunk async for chunk in stream] == []
     with pytest.raises(asyncio.CancelledError):
         await stream
+    assert not writer.events
+
+
+@pytest.mark.parametrize("already_cancelled", [True, False])
+async def test_parent_cancels_child_before_driver_starts(
+    already_cancelled, writer, mock_llm
+):
+    parent = StreamTasks()
+    child = rt.astream(_agent(mock_llm()), user_input="go")
+    with bind_stream(parent):
+        if already_cancelled:
+            parent.cancel()
+        else:
+            # Queue cancellation ahead of the driver's first step.
+            asyncio.get_running_loop().call_soon(parent.cancel)
+        assert [chunk async for chunk in child] == []
+
+    with pytest.raises(asyncio.CancelledError):
+        await child
+    with pytest.raises(asyncio.CancelledError):
+        _ = child.result
     assert not writer.events
 
 
