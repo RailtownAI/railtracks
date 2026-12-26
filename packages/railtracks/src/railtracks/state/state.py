@@ -4,6 +4,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any, Dict, List, ParamSpec, Tuple, TypeVar
 
 from ..context.central import restore_scope
+from ..context.stream import bind_stream
 from ..events.node import NodeCreation
 from ..events.send import emit
 from ..exceptions._base import is_fatal
@@ -91,10 +92,15 @@ class RTState:
         if isinstance(item, RequestFinishedBase):
             await self.handle_result(item)
         if isinstance(item, RequestCreation):
-            with restore_scope(item.current_scope, item.current_run_id):
+            if item.stream_tasks is not None and item.stream_tasks.cancelled:
+                return
+            with (
+                restore_scope(item.current_scope, item.current_run_id),
+                bind_stream(item.stream_tasks),
+            ):
                 assert item.new_request_id not in self._request_heap.heap().keys()
 
-                await self.call_nodes(
+                task = await self.call_nodes(
                     parent_node_id=item.current_node_id,
                     request_id=item.new_request_id,
                     node=item.new_node_type,
@@ -102,6 +108,8 @@ class RTState:
                     kwargs=item.kwargs,
                     stream_queue=item.stream_queue,
                 )
+                if item.stream_tasks is not None:
+                    item.stream_tasks.track(task)
 
     def shutdown(self):
         """

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 from copy import deepcopy
 from typing import Any, AsyncIterator, Awaitable, Callable
 
@@ -9,6 +10,7 @@ from pydantic import BaseModel
 from railtracks.built_nodes._types import ModelSource
 from railtracks.built_nodes.llm.middleware.wrap_llm import wrap_llm
 from railtracks.context.central import claim_llm_registration, get_stream_queue
+from railtracks.context.stream import check_stream_open
 from railtracks.events.llm import (
     LLMCreationEvent,
     LLMFailureEvent,
@@ -75,6 +77,8 @@ async def _drain_to_queue(
     """
     final: Response | None = None
     async for item in model_stream:
+        # A provider can yield a final delta after catching cancellation.
+        check_stream_open()
         if isinstance(item, Response):
             final = item
         elif isinstance(item, (str, MediaChunk)):
@@ -206,6 +210,7 @@ class ModelInvoker:
             # Streaming path: consume the model stream here, forwarding each chunk directly to
             # the rt.astream handle's per-call queue, and back
             # through the middleware chain.
+            check_stream_open()
             stream_queue = _stream_queue_if_enabled(model, tools)
             if stream_queue is not None:
                 if tools is not None and len(tools) > 0:
@@ -217,7 +222,8 @@ class ModelInvoker:
 
                 # _drain_to_queue returns the complete Response (or raises LLMError if the
                 # stream never produced one), mirroring the buffered branch below.
-                return await _drain_to_queue(model_stream, stream_queue, messages)
+                async with aclosing(model_stream):
+                    return await _drain_to_queue(model_stream, stream_queue, messages)
 
             if tools is not None and len(tools) > 0:
                 return await asyncio.to_thread(

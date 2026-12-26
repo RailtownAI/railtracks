@@ -18,6 +18,7 @@ from railtracks.context.central import (
     is_context_active,
     is_context_present,
 )
+from railtracks.context.stream import check_stream_open
 from railtracks.exceptions import GlobalTimeOutError
 from railtracks.nodes.utils import extract_node_from_function
 from railtracks.pubsub.messages import RequestCompletionMessage
@@ -174,6 +175,7 @@ async def _execute(
     kwargs,
     message_filter: Callable[[str], Callable[[RequestCompletionMessage], bool]],
 ) -> _TOutput:
+    check_stream_open()
     publisher = get_publisher()
 
     # generate a unique request ID for this request. We need to hold this reference here because we will use it to

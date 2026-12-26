@@ -422,9 +422,11 @@ class TestPublisherListener:
 
     @pytest.mark.asyncio
     async def test_listener_timeout_no_message(self, async_publisher):
+        subscribers = list(async_publisher._subscribers)
         fut = async_publisher.listener(lambda x: x == "never")
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(fut, timeout=0.1)
+        assert async_publisher._subscribers == subscribers
 
     @pytest.mark.asyncio
     async def test_listener_simple(self, async_publisher):

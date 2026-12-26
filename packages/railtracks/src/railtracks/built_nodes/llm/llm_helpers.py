@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from railtracks.built_nodes._types import ModelSource
 from railtracks.built_nodes.llm.model_invoker import ModelInvoker
 from railtracks.built_nodes.llm.response import StringResponse, StructuredResponse
+from railtracks.context.stream import check_stream_open
 from railtracks.exceptions.errors import (
     LLMAuthenticationError,
     LLMError,
@@ -129,6 +130,7 @@ def llm_invoke_factory(
         check_message_history(wire)
 
         while True:
+            check_stream_open()
             try:
                 returned_mess = await model_invoker.invoke(
                     wire, schema=schema, tools=tools
@@ -165,6 +167,7 @@ def llm_invoke_factory(
                     message_history=wire,
                 ) from e
 
+            check_stream_open()
             path = process_message(returned_mess, schema, message_history=wire)
 
             # Rebuild a fresh assistant message rather than appending the response's own,

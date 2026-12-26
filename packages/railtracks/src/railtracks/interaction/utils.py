@@ -14,6 +14,7 @@ from railtracks.context.central import (
     get_run_id,
     get_session_identity,
 )
+from railtracks.context.stream import current_stream
 from railtracks.events.context import (
     ContextCompletion,
     ContextCreation,
@@ -51,6 +52,7 @@ def request_creation(
         args=args,
         kwargs=kwargs,
         stream_queue=stream_queue,
+        stream_tasks=current_stream.get(),
     )
 
 
