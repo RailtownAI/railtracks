@@ -491,7 +491,7 @@ class TestInlineLocalRefs:
         assert gift["description"] == "The gift."
         assert gift["properties"] == self.ITEM["properties"]
 
-    def test_self_reference_keeps_its_ref(self):
+    def test_self_reference_becomes_a_stand_in(self):
         tree = {
             "type": "object",
             "properties": {
@@ -505,10 +505,54 @@ class TestInlineLocalRefs:
         }
         out = inline_local_refs(schema)["properties"]["tree"]
         assert out["properties"]["name"] == {"type": "string"}
-        assert out["properties"]["children"]["items"] == {"$ref": "#/$defs/Tree"}
+        assert out["properties"]["children"]["items"] == {"type": "object"}
 
-    def test_all_of_is_left_as_it_is(self):
+    def test_self_reference_that_is_not_an_object_keeps_its_ref(self):
+        """A stand-in would say "object" for a value that can also be a string."""
+        nested = {
+            "anyOf": [
+                {"type": "string"},
+                {"type": "array", "items": {"$ref": "#/$defs/Nested"}},
+            ]
+        }
+        schema = {
+            "$defs": {"Nested": nested},
+            "properties": {"value": {"$ref": "#/$defs/Nested"}},
+        }
+        assert inline_local_refs(schema)["properties"]["value"] == nested
+
+    def test_root_ref_is_resolved(self):
+        """Pydantic writes the schema of a recursive model as a ``$ref`` at the root."""
+        tree = {
+            "type": "object",
+            "properties": {"parent": {"$ref": "#/$defs/Tree"}},
+        }
+        schema = {"$defs": {"Tree": tree}, "$ref": "#/$defs/Tree"}
+        assert inline_local_refs(schema) == {
+            "$defs": {"Tree": tree},
+            "type": "object",
+            "properties": {"parent": {"type": "object"}},
+        }
+
+    def test_all_of_with_one_ref_is_merged(self):
         wrapped = {"allOf": [{"$ref": "#/$defs/Item"}], "description": "The gift."}
+        schema = {"$defs": {"Item": self.ITEM}, "properties": {"gift": wrapped}}
+        assert inline_local_refs(schema)["properties"]["gift"] == {
+            **self.ITEM,
+            "description": "The gift.",
+        }
+
+    @pytest.mark.parametrize(
+        "wrapped",
+        [
+            {"allOf": [{"$ref": "#/$defs/Item"}, {"required": ["note"]}]},
+            {"allOf": [{"$ref": "#/$defs/Item"}], "properties": {"note": {}}},
+            {"allOf": [{"$ref": "#/$defs/Missing"}]},
+            {"allOf": [{"type": "string"}]},
+        ],
+        ids=["two entries", "properties on both sides", "unknown ref", "no ref"],
+    )
+    def test_other_all_of_lists_are_left_as_they_are(self, wrapped):
         schema = {"$defs": {"Item": self.ITEM}, "properties": {"gift": wrapped}}
         assert inline_local_refs(schema)["properties"]["gift"] == wrapped
 
