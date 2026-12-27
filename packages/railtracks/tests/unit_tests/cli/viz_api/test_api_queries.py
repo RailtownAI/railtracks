@@ -1015,6 +1015,124 @@ def test_failed_call_cost_surfaces_as_zero_in_llm_traces(
     )
 
 
+def _tool_call_session_events(
+    session_id: str,
+    node_id: str,
+    llm_id: str,
+    *,
+    spoken_text: str | None,
+) -> list[dict[str, object]]:
+    """One LLM response whose output is a tool-calling turn.
+
+    ``spoken_text`` is the assistant's text alongside the tool call (the
+    ``text`` key of the message dict); ``None`` omits the key entirely.
+    """
+    stamp = "2026-01-01T00:00:00+00:00"
+    output: dict[str, object] = {
+        "role": "assistant",
+        "content": [
+            {"identifier": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}
+        ],
+    }
+    if spoken_text is not None:
+        output["text"] = spoken_text
+    return [
+        _event(
+            f"started-{session_id}",
+            "session.started",
+            session_id,
+            {"session_id": session_id, "flow_name": f"flow-{session_id}"},
+            stamp=stamp,
+        ),
+        _event(
+            f"node-{session_id}",
+            "node.creation",
+            session_id,
+            {"node_id": node_id, "name": "agent", "node_type": "Agent"},
+            stamp=stamp,
+        ),
+        _event(
+            f"llm-creation-{session_id}",
+            "llm.creation",
+            session_id,
+            {"llm_id": llm_id, "model_provider": "openai", "model_name": "gpt-4o"},
+            stamp=stamp,
+        ),
+        _event(
+            f"llm-response-{session_id}",
+            "llm.response",
+            session_id,
+            {
+                "spatial_parent_node_id": node_id,
+                "parent_llm_type_id": llm_id,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "total_cost": 0.01,
+                "message_input": [{"role": "user", "content": "hi"}],
+                "output": output,
+            },
+            stamp=stamp,
+        ),
+        _event(
+            f"completed-{session_id}",
+            "session.completed",
+            session_id,
+            {"status": "success", "duration_seconds": 1.0},
+            stamp=stamp,
+        ),
+    ]
+
+
+def test_tool_call_turn_keeps_spoken_text_in_llm_traces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tool-calling turn's spoken text must reach the API response."""
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    _write_events(
+        tmp_path,
+        "tool-text",
+        *_tool_call_session_events(
+            "tool-text", "node-tt", "llm-tt", spoken_text="Let me check."
+        ),
+    )
+
+    response = TestClient(app).get("/api/v2/llm-traces")
+
+    assert response.status_code == 200
+    rows = response.json()["rows"]
+    assert len(rows) == 1
+    out = rows[0]["output"]
+    assert out["text"] == "Let me check."
+    assert out["content"] == [
+        {"identifier": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}
+    ]
+
+
+def test_tool_call_turn_without_text_returns_null(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tool-calling turn with no spoken text must return text=null."""
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    _write_events(
+        tmp_path,
+        "tool-notext",
+        *_tool_call_session_events(
+            "tool-notext", "node-nt", "llm-nt", spoken_text=None
+        ),
+    )
+
+    response = TestClient(app).get("/api/v2/llm-traces")
+
+    assert response.status_code == 200
+    rows = response.json()["rows"]
+    assert len(rows) == 1
+    out = rows[0]["output"]
+    assert out["text"] is None
+    assert out["content"] == [
+        {"identifier": "c1", "name": "get_weather", "arguments": {"city": "Paris"}}
+    ]
+
+
 # ================= decision.* rollups =================
 
 _DECISION_SESSION = "11111111-2222-3333-4444-555555555555"
