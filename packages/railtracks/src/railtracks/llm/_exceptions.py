@@ -73,9 +73,12 @@ class RetryError(ProviderError):
         if last is None:
             detail = message
         else:
-            detail = (
-                f"{type(last).__name__}: {last}" if str(last) else type(last).__name__
-            )
+            try:
+                text = str(last)
+            except Exception:
+                # A broken __str__ must not replace the RetryError with its own error.
+                text = ""
+            detail = f"{type(last).__name__}: {text}" if text else type(last).__name__
         attempts = len(exception_list)
         noun = "attempt" if attempts == 1 else "attempts"
         full_message = (

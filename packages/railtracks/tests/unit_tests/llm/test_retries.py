@@ -387,6 +387,15 @@ class TestRetryErrorMessage:
 
         assert str(err) == "Failed after 1 attempt (linear retry): GatewayTimeoutError"
 
+    def test_exception_that_cannot_be_rendered_uses_the_class_name(self):
+        class BrokenStrError(Exception):
+            def __str__(self):
+                raise ValueError("could not render detail")
+
+        err = RetryError("fixed", "Max retries exceeded", [], [BrokenStrError()])
+
+        assert str(err) == "Failed after 1 attempt (fixed retry): BrokenStrError"
+
     def test_empty_exception_list_uses_the_message(self):
         err = RetryError("x", "y", [], [])
 
