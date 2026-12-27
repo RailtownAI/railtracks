@@ -8,7 +8,7 @@
 !!! tip "Quick Summary"
     Railtracks makes it easy to use any MCP-compatible tool with your agents. Just connect to an MCP server, get the tools, and start using them!
 
-Railtracks supports integration with [Model Context Protocol (MCP)](mcp.md), allowing you to use any MCP-compatible tool as a native Railtracks Tool. This means you can connect your agents to a wide variety of external tools and data sources—without having to implement the tool logic yourself. 
+Railtracks supports integration with [Model Context Protocol (MCP)](../../../tutorials/concepts/mcp.md), allowing you to use any MCP-compatible tool as a native Railtracks Tool. This means you can connect your agents to a wide variety of external tools and data sources—without having to implement the tool logic yourself.
 
 Railtracks handles the discovery and invocation of MCP tools, so you can focus on building intelligent agents.
 
@@ -108,7 +108,7 @@ For detailed setup and usage instructions for specific MCP tools:
 
 ### Overview
 
-You can expose any Railtracks [node](../overview.md#node) as an MCP-compatible tool, making it accessible to any MCP client or LLM agent that supports the [Model Context Protocol (MCP)](mcp.md). This allows you to share your custom RT logic with other frameworks, agents, or applications that use MCP.
+You can expose any Railtracks [node](../overview.md#node) as an MCP-compatible tool, making it accessible to any MCP client or LLM agent that supports the [Model Context Protocol (MCP)](../../../tutorials/concepts/mcp.md). This allows you to share your custom RT logic with other frameworks, agents, or applications that use MCP.
 
 RC provides utilities to convert your Nodes into MCP tools and run a FastMCP server, so your tools are discoverable and callable via standard MCP transports (HTTP, SSE, stdio).
 
@@ -144,6 +144,6 @@ Any MCP-compatible client or LLM agent can now discover and invoke your tool. As
 
 ## Related Topics
 
-- [What is MCP?](mcp.md)
+- [What is MCP?](../../../tutorials/concepts/mcp.md)
 - [Railtracks to MCP: Exposing RT Tools as MCP Tools](#2-exposing-railtracks-nodes-as-mcp-tools)
 
