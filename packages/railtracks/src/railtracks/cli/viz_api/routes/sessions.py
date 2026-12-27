@@ -269,6 +269,7 @@ async def get_session_graph(
         r["node_id"]: r for r in queries.list_llm_totals_by_node(q.con, session_id)
     }
     guardrails_by_node = queries.list_guardrails_by_node(q.con, session_id)
+    decision_node_ids = queries.list_decision_node_ids(q.con, session_id)
 
     graph_nodes: list[GraphNode] = []
     graph_edges: list[GraphEdge] = []
@@ -289,6 +290,7 @@ async def get_session_graph(
                 latency_seconds=_latency(n),
                 status=_node_status(n),
                 attempt_count=n["attempt_count"],
+                is_decision=n["node_id"] in decision_node_ids,
                 is_entry_point=_is_entry_point(n),
                 guardrails=[
                     Guardrail(**g) for g in guardrails_by_node.get(n["node_id"], [])
