@@ -56,6 +56,40 @@ def enum_parameter(
     )
 
 
+def literal_parameter(
+    annotation: Any, name: str, description: str | None, required: bool
+) -> Parameter:
+    """Build an enum-style parameter from a ``Literal[...]`` annotation."""
+    args = get_args(annotation)
+    types_set: set[str] = set()
+    for x in args:
+        if isinstance(x, bool):
+            types_set.add("boolean")
+        elif isinstance(x, int):
+            types_set.add("integer")
+        elif isinstance(x, float):
+            types_set.add("number")
+        elif x is None:
+            types_set.add("null")
+        elif isinstance(x, str):
+            types_set.add("string")
+
+    if not types_set:
+        param_type = "string"
+    elif len(types_set) == 1:
+        param_type = types_set.pop()
+    else:
+        param_type = sorted(types_set)
+
+    return Parameter(
+        name=name,
+        param_type=param_type,
+        description=description,
+        required=required,
+        enum=list(args) if args else None,
+    )
+
+
 def validate_nested_types(annotation: Any) -> None:
     """Reject unsupported concrete types within a tool annotation."""
     if annotation is Any or annotation is type(None):
