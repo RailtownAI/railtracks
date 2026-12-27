@@ -260,6 +260,7 @@ class LLMContent(BaseModel):
 
     role: str
     content: Any = None
+    text: str | None = None
 
 
 class Guardrail(BaseModel):
