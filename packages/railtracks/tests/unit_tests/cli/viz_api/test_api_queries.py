@@ -1462,6 +1462,32 @@ def test_session_tree_flags_only_the_decision_node(
     assert [c["node_id"] for c in agent["children"]] == [_DECISION_NODE]
 
 
+@pytest.mark.parametrize("with_decisions", [True, False])
+def test_tree_and_graph_flag_the_same_decision_nodes(
+    with_decisions: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = _agent_calling_a_decision_node_events(_DECISION_SESSION)
+    if not with_decisions:
+        events = [e for e in events if not str(e["event_type"]).startswith("decision.")]
+    _write_events(tmp_path, _DECISION_SESSION, *events)
+    monkeypatch.setenv(EVENTS_DIR_ENV, str(tmp_path))
+    client = TestClient(app)
+
+    tree = client.get(f"/api/v2/sessions/{_DECISION_SESSION}").json()["tree"]
+    graph = client.get(f"/api/v2/sessions/{_DECISION_SESSION}/graph").json()
+
+    tree_flags = {n["node_id"]: n["is_decision"] for n in _flatten(tree)}
+    assert tree_flags == {
+        _AGENT_NODE: False,
+        _DECISION_NODE: with_decisions,
+        _PLAIN_TOOL_NODE: False,
+    }
+    graph_flags = {n["id"]: n["is_decision"] for n in graph["nodes"]}
+    assert graph_flags == tree_flags
+    [decision] = [n for n in graph["nodes"] if n["id"] == _DECISION_NODE]
+    assert decision["type"] == "Tool"
+
+
 def test_node_detail_flags_only_the_decision_node(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
