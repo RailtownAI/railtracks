@@ -122,3 +122,42 @@ class MutuallyExclusiveHyperparametersError(ModelError):
                 f"(got {values!r}). Use only one."
             )
         )
+
+
+class BuiltInToolNotSupportedError(ModelError):
+    """Error raised when a model cannot run a built-in tool it was given."""
+
+    def __init__(self, model_name: str, tool_name: str, reason: str):
+        super().__init__(
+            reason=f"Model {model_name} cannot run the built-in tool {tool_name}: {reason}"
+        )
+
+
+class WebSearchOptionsNotSupportedError(ModelError):
+    """Error raised when `web_search_options` is set on a model that does not take it."""
+
+    def __init__(self, model_name: str):
+        super().__init__(
+            reason=(
+                f"Model {model_name} does not accept 'web_search_options'; it would be "
+                "dropped and the model would answer without searching. Ask for the "
+                "provider's own search with builtin_tools=[WebSearch()] instead."
+            )
+        )
+
+
+class WebSearchDeclaredTwiceError(ModelError):
+    """Error raised when a web search is asked for as a built-in tool and as
+    `web_search_options` at once."""
+
+    def __init__(self, model_name: str):
+        super().__init__(
+            reason=(
+                f"Model {model_name} was given a web search twice: once in "
+                "builtin_tools=[WebSearch(...)] and once as 'web_search_options'. "
+                "litellm appends its translation of 'web_search_options' to the tools "
+                "already there, so the provider would receive the same search tool in "
+                "two entries. Drop 'web_search_options' and carry its settings on the "
+                "tool, e.g. WebSearch(search_context_size='high')."
+            )
+        )

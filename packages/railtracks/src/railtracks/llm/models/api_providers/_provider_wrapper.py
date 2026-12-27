@@ -1,9 +1,10 @@
 from abc import ABC, abstractmethod
-from typing import Any, List, Literal
+from typing import Any, List, Literal, Sequence
 
 import litellm
 from litellm.litellm_core_utils.get_llm_provider_logic import get_llm_provider
 
+from ...builtin_tools import BuiltInTool
 from ...history import MessageHistory
 from ...providers import ModelProvider
 from ...response import Response
@@ -29,6 +30,7 @@ class ProviderLLMWrapper(LiteLLMWrapper, ABC):
         service_tier: str | None = None,
         verbosity: Literal["low", "medium", "high"] | None = None,
         retry_approach: RetryApproach | None = None,
+        builtin_tools: Sequence[BuiltInTool] | None = None,
         **kwargs: Any,
     ):
         """Initialize a provider-backed LLM instance.
@@ -61,12 +63,19 @@ class ProviderLLMWrapper(LiteLLMWrapper, ABC):
                 valid value, don't rely on validation.
             retry_approach (RetryApproach | None, optional): Retry strategy for transient
                 failures.
+            builtin_tools (Sequence[BuiltInTool] | None, optional): Tools the provider
+                runs itself during the call, such as `WebSearch()`, offered next to the
+                agent's own function tools. A raw tool entry is accepted as a dict and
+                sent unchanged. Currently `WebSearch` is translated for OpenAI and
+                Anthropic.
             **kwargs: Any other litellm-supported completion param not named above
                 (e.g. `seed`, `logprobs`) — held as-is and merged into every completion
                 call. Never checked against `_hyperparameter_support`.
 
         Raises:
             ModelNotFoundError: If `model_name` doesn't belong to this provider.
+            BuiltInToolNotSupportedError: If a tool in `builtin_tools` has no form on
+                this provider, or litellm's catalog says `model_name` cannot run it.
             UnsupportedHyperparameterError: If a common hyperparameter above isn't
                 supported by the resolved model (per litellm's schema, patched by a
                 manual denylist for known-stale cases — see
@@ -96,6 +105,7 @@ class ProviderLLMWrapper(LiteLLMWrapper, ABC):
             service_tier=service_tier,
             verbosity=verbosity,
             retry_approach=retry_approach,
+            builtin_tools=builtin_tools,
             **kwargs,
         )
 
