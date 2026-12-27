@@ -16,6 +16,9 @@ _DEFS_PREFIX = "#/$defs/"
 MAX_REF_DEPTH = 8
 MAX_INLINED_REFS = 200
 _STAND_IN_KEYS = ("type", "title", "description", "enum", "format")
+# Keys that describe a value without limiting it, so one next to an ``allOf`` can
+# replace the definition's own.
+_ANNOTATION_KEYS = ("title", "description", "default", "examples", "deprecated")
 
 
 def _stand_in(definition: dict) -> dict:
@@ -24,23 +27,44 @@ def _stand_in(definition: dict) -> dict:
     return stand_in
 
 
+def _local_defs(schema: dict) -> dict:
+    defs = schema.get("$defs")
+    return defs if isinstance(defs, dict) else {}
+
+
+def _is_ref(node) -> bool:
+    return isinstance(node, dict) and isinstance(node.get("$ref"), str)
+
+
+def _disagree(definition: dict, siblings: dict) -> bool:
+    """Whether a key that limits the value differs between the two."""
+    return any(
+        key in definition and definition[key] != value
+        for key, value in siblings.items()
+        if key not in _ANNOTATION_KEYS
+    )
+
+
 def inline_local_refs(schema: dict) -> dict:
     """Return a copy of ``schema`` with each ``#/$defs/<name>`` reference replaced
     by the definition it points to (keys next to the ``$ref`` win).
 
     The parsers below read one property's schema at a time, away from the
     ``$defs`` of the full schema, so a ``$ref`` left inside a property cannot be
-    resolved by them or by the model that receives the tool schema. A definition
-    that refers to itself keeps its ``$ref``, and ``allOf`` lists are left as they
-    are for the ``allOf`` handlers. ``$defs`` itself is returned unchanged, and a
+    resolved by them or by the model that receives the tool schema. The same goes
+    for a ``$ref`` at the root, which is how pydantic writes a recursive model.
+
+    An object definition that refers to itself gets a short stand-in at the point
+    where it repeats (any other kind keeps its ``$ref``). An ``allOf`` that holds
+    just one reference is merged into the schema around it, unless the two disagree
+    on a key that limits the value, and other ``allOf`` lists are left as they are
+    for the ``allOf`` handlers. ``$defs`` itself is returned unchanged, and a
     ``$defs`` that is not a dict (or an entry that is not a dict) is ignored, so
     those references stay as they are. References nested deeper than
     ``MAX_REF_DEPTH``, or met after ``MAX_INLINED_REFS`` copies have been made,
     get a short stand-in instead of a full copy.
     """
-    defs = schema.get("$defs")
-    if not isinstance(defs, dict):
-        defs = {}
+    defs = _local_defs(schema)
     remaining = [MAX_INLINED_REFS]
 
     def resolve(node, stack: frozenset):
@@ -52,20 +76,29 @@ def inline_local_refs(schema: dict) -> dict:
         if isinstance(ref, str) and ref.startswith(_DEFS_PREFIX):
             name = ref[len(_DEFS_PREFIX) :]
             definition = defs.get(name)
-            if isinstance(definition, dict) and name not in stack:
-                if len(stack) < MAX_REF_DEPTH and remaining[0] > 0:
+            repeats = name in stack
+            if isinstance(definition, dict) and (
+                not repeats or definition.get("type") == "object"
+            ):
+                if not repeats and len(stack) < MAX_REF_DEPTH and remaining[0] > 0:
                     remaining[0] -= 1
                     inlined = resolve(definition, stack | {name})
                 else:
                     inlined = _stand_in(definition)
                 rest = {k: v for k, v in node.items() if k != "$ref"}
                 return {**inlined, **resolve(rest, stack)}
+        all_of = node.get("allOf")
+        if isinstance(all_of, list) and len(all_of) == 1 and _is_ref(all_of[0]):
+            inlined = resolve(all_of[0], stack)
+            rest = {k: v for k, v in node.items() if k != "allOf"}
+            if "$ref" not in inlined and not _disagree(inlined, rest):
+                return {**inlined, **resolve(rest, stack)}
         return {k: v if k == "allOf" else resolve(v, stack) for k, v in node.items()}
 
-    return {
-        k: v if k in ("$defs", "allOf") else resolve(v, frozenset())
-        for k, v in schema.items()
-    }
+    resolved = resolve({k: v for k, v in schema.items() if k != "$defs"}, frozenset())
+    if "$defs" in schema:
+        resolved["$defs"] = schema["$defs"]
+    return resolved
 
 
 def _extract_param_type(prop_schema: dict) -> str | list:
