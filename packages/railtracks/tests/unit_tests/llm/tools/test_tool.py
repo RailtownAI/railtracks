@@ -493,6 +493,28 @@ class TestToolInferredParameterTypes:
             schema = schema["items"]
         assert schema == {"type": "string", "enum": ["fast", "deep"]}
 
+    @pytest.mark.parametrize("kind", ["list", "optional", "list_optional"])
+    def test_literal_enum_members_use_values(self, kind):
+        class Size(Enum):
+            SMALL = "s"
+            LARGE = "l"
+
+        def function(value):
+            return value
+
+        function.__annotations__["value"] = {
+            "list": list[Literal[Size.SMALL]],
+            "optional": Optional[Literal[Size.SMALL]],
+            "list_optional": Optional[list[Literal[Size.SMALL]]],
+        }[kind]
+        schema = Tool.from_function(function).parameters[0].to_json_schema()
+        json.dumps(schema)
+        if kind in ("optional", "list_optional"):
+            schema = schema["anyOf"][0]
+        if kind in ("list", "list_optional"):
+            schema = schema["items"]
+        assert schema == {"type": "string", "enum": ["s"]}
+
     def test_non_enum_error_does_not_suggest_literal(self):
         with pytest.raises(ToolCreationError) as exc:
             Tool.from_function(_takes_bytes)

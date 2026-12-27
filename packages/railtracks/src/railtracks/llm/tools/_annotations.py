@@ -61,8 +61,12 @@ def literal_parameter(
 ) -> Parameter:
     """Build an enum-style parameter from a ``Literal[...]`` annotation."""
     args = get_args(annotation)
+    choices = []
     types_set: set[str] = set()
     for x in args:
+        if isinstance(x, Enum):
+            x = x.value
+        choices.append(x)
         if isinstance(x, bool):
             types_set.add("boolean")
         elif isinstance(x, int):
@@ -86,7 +90,7 @@ def literal_parameter(
         param_type=param_type,
         description=description,
         required=required,
-        enum=list(args) if args else None,
+        enum=choices if choices else None,
     )
 
 
