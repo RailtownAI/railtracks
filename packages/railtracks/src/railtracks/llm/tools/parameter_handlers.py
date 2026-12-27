@@ -6,7 +6,7 @@ from typing import Any, List, Literal, Optional, Set, Tuple, Union, get_origin
 
 from pydantic import BaseModel
 
-from ._annotations import enum_parameter, model_parameter, validate_nested_types
+from ._annotations import enum_parameter, literal_parameter, model_parameter, validate_nested_types
 from .docstring_parser import param_from_python_type
 from .parameters import (
     ArrayParameter,
@@ -104,36 +104,7 @@ class LiteralParameterHandler(ParameterHandler):
         description: Optional[str],
         required: bool,
     ) -> Parameter:
-        args = getattr(param_annotation, "__args__", [])
-
-        # Determine the base type of the literal arguments
-        types_set: Set[str] = set()
-        for x in args:
-            if isinstance(x, bool):
-                types_set.add("boolean")
-            elif isinstance(x, int):
-                types_set.add("integer")
-            elif isinstance(x, float):
-                types_set.add("number")
-            elif x is None:
-                types_set.add("null")
-            elif isinstance(x, str):
-                types_set.add("string")
-
-        if not types_set:
-            param_type = "string"
-        elif len(types_set) == 1:
-            param_type = types_set.pop()
-        else:
-            param_type = sorted(types_set)
-
-        return Parameter(
-            name=param_name,
-            param_type=param_type,
-            description=description,
-            required=required,
-            enum=list(args) if args else None,
-        )
+        return literal_parameter(param_annotation, param_name, description, required)
 
 
 class PydanticModelHandler(ParameterHandler):

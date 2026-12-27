@@ -7,11 +7,11 @@ parameter descriptions and other documentation.
 
 import re
 from enum import Enum
-from typing import Any, Dict, get_args, get_origin
+from typing import Any, Dict, Literal, get_args, get_origin
 
 from pydantic import BaseModel
 
-from ._annotations import enum_parameter, model_parameter, validate_nested_types
+from ._annotations import enum_parameter, literal_parameter, model_parameter, validate_nested_types
 from .parameters import ArrayParameter, Parameter, ParameterType
 
 # Section headers that can follow an "Args:" block and therefore end it. Matched
@@ -147,6 +147,8 @@ def param_from_python_type(
         return enum_parameter(py_type, name, description, required)
     if isinstance(py_type, type) and issubclass(py_type, BaseModel):
         return model_parameter(py_type, name, description, required)
+    if get_origin(py_type) is Literal:
+        return literal_parameter(py_type, name, description, required)
     args = get_args(py_type)
     if get_origin(py_type) in (list, set) and args:
         return ArrayParameter(

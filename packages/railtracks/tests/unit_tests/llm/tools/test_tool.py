@@ -9,7 +9,7 @@ import warnings
 from decimal import Decimal
 from enum import Enum
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import pytest
 from pydantic import BaseModel, create_model
@@ -471,6 +471,49 @@ class TestToolInferredParameterTypes:
                 "integer" if annotation == list[int] | None else "string"
             )
         assert parameter.required is False
+
+    @pytest.mark.parametrize(
+        "kind", ["plain", "optional", "union_none", "list", "list_optional"]
+    )
+    def test_literal_annotations_include_values(self, kind):
+        def function(value):
+            return value
+
+        function.__annotations__["value"] = {
+            "plain": Literal["fast", "deep"],
+            "optional": Optional[Literal["fast", "deep"]],
+            "union_none": Literal["fast", "deep"] | None,
+            "list": list[Literal["fast", "deep"]],
+            "list_optional": Optional[list[Literal["fast", "deep"]]],
+        }[kind]
+        schema = Tool.from_function(function).parameters[0].to_json_schema()
+        if kind in ("optional", "union_none", "list_optional"):
+            schema = schema["anyOf"][0]
+        if kind in ("list", "list_optional"):
+            schema = schema["items"]
+        assert schema == {"type": "string", "enum": ["fast", "deep"]}
+
+    @pytest.mark.parametrize("kind", ["list", "optional", "list_optional"])
+    def test_literal_enum_members_use_values(self, kind):
+        class Size(Enum):
+            SMALL = "s"
+            LARGE = "l"
+
+        def function(value):
+            return value
+
+        function.__annotations__["value"] = {
+            "list": list[Literal[Size.SMALL]],
+            "optional": Optional[Literal[Size.SMALL]],
+            "list_optional": Optional[list[Literal[Size.SMALL]]],
+        }[kind]
+        schema = Tool.from_function(function).parameters[0].to_json_schema()
+        json.dumps(schema)
+        if kind in ("optional", "list_optional"):
+            schema = schema["anyOf"][0]
+        if kind in ("list", "list_optional"):
+            schema = schema["items"]
+        assert schema == {"type": "string", "enum": ["s"]}
 
     def test_non_enum_error_does_not_suggest_literal(self):
         with pytest.raises(ToolCreationError) as exc:
