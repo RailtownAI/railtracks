@@ -197,3 +197,35 @@ async def test_exhausted_model_middleware_retry_keeps_the_error_type(
 
     assert type(exc.value) is node_error
     assert calls["n"] == 3
+
+
+class _GatewayTimeoutError(Exception):
+    pass
+
+
+async def test_exhausted_function_node_retry_names_the_node_error():
+    calls = {"n": 0}
+
+    def issue_refund(order_id: str) -> str:
+        """Refund an order.
+
+        Args:
+            order_id (str): The order.
+        """
+        calls["n"] += 1
+        raise _GatewayTimeoutError("gateway did not respond within 1.0s")
+
+    node = rt.function_node(
+        issue_refund,
+        middleware=[_no_sleep_retry(max_tries=2, retry_on=(_GatewayTimeoutError,))],
+    )
+
+    with pytest.raises(RetryError) as exc:
+        await rt.Flow(name="Retry node", entry_point=node).ainvoke("A-1042")
+
+    assert str(exc.value) == (
+        "Failed after 2 attempts (fixed retry): "
+        "_GatewayTimeoutError: gateway did not respond within 1.0s"
+    )
+    assert "LLM call" not in str(exc.value)
+    assert calls["n"] == 2
