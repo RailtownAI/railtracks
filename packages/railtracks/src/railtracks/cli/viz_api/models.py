@@ -511,6 +511,8 @@ class GraphNode(BaseModel):
     status: NodeStatus
     #: See ``TreeNode.attempt_count``.
     attempt_count: int = 0
+    #: See ``TreeNode.is_decision``. The node's ``type`` stays "Tool".
+    is_decision: bool = False
     #: The session's entry point; see ``TreeNode.is_entry_point``.
     is_entry_point: bool = False
     guardrails: list[Guardrail] = Field(default_factory=list)
