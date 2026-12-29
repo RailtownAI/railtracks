@@ -51,9 +51,9 @@ _NUMPY_SECTION_NAMES = frozenset(
     }
 )
 
-# "Name:" lines that end the main description: every Napoleon section name, in any
-# case as Napoleon matches them. Any other line ending in a colon is prose, e.g. the
-# lead-in to a list.
+# "Name:" lines that end the main description, in any case: the Napoleon section
+# names and a few other common ones. Any other line ending in a colon stays in the
+# description, because it is often the lead-in to a list the model needs.
 _DESCRIPTION_END_HEADERS = frozenset(
     name.casefold()
     for name in _SECTION_HEADERS
@@ -61,6 +61,7 @@ _DESCRIPTION_END_HEADERS = frozenset(
     | {"Attention", "Caution", "Danger", "Error", "Example", "Hint", "Important"}
     | {"Keyword Args", "Keyword Arguments", "Note", "Raise", "Receive", "Return"}
     | {"Tip", "Todo", "Warn", "Warning", "Yield"}
+    | {"Usage", "Input", "Inputs", "Output", "Outputs"}
 )
 
 _NUMPY_PARAM_HEADERS = ("Parameters", "Other Parameters")
@@ -541,7 +542,7 @@ def extract_main_description(docstring: str) -> str:
     for index, line in enumerate(lines):
         stripped = line.strip()
         if stripped.endswith(":") and (
-            stripped.rstrip(": ").casefold() in _DESCRIPTION_END_HEADERS
+            stripped.strip("*: ").casefold() in _DESCRIPTION_END_HEADERS
         ):
             break
         if stripped and _is_numpy_section_header(lines, index):

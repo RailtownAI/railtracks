@@ -59,7 +59,8 @@ class TestExtractMainDescription:
         assert extract_main_description(docstring) == description
 
     @pytest.mark.parametrize(
-        "header", ["Returns", "returns", "Example", "Example:", "Note", "Tip"]
+        "header",
+        ["Returns", "returns", "Example", "Example:", "Note", "Usage", "**Returns**"],
     )
     def test_section_name_still_ends_description(self, header):
         docstring = f"Do.\n\n{header}:\n    Something.\n"
