@@ -51,6 +51,19 @@ _NUMPY_SECTION_NAMES = frozenset(
     }
 )
 
+# "Name:" lines that end the main description, in any case: the Napoleon section
+# names and a few other common ones. Any other line ending in a colon stays in the
+# description, because it is often the lead-in to a list the model needs.
+_DESCRIPTION_END_HEADERS = frozenset(
+    name.casefold()
+    for name in _SECTION_HEADERS
+    | _NUMPY_SECTION_NAMES
+    | {"Attention", "Caution", "Danger", "Error", "Example", "Hint", "Important"}
+    | {"Keyword Args", "Keyword Arguments", "Note", "Raise", "Receive", "Return"}
+    | {"Tip", "Todo", "Warn", "Warning", "Yield"}
+    | {"Usage", "Input", "Inputs", "Output", "Outputs"}
+)
+
 _NUMPY_PARAM_HEADERS = ("Parameters", "Other Parameters")
 
 # Sphinx info-field names that describe a parameter.
@@ -528,7 +541,9 @@ def extract_main_description(docstring: str) -> str:
     main_description = []
     for index, line in enumerate(lines):
         stripped = line.strip()
-        if stripped and stripped.endswith(":"):
+        if stripped.endswith(":") and (
+            stripped.strip("*: ").casefold() in _DESCRIPTION_END_HEADERS
+        ):
             break
         if stripped and _is_numpy_section_header(lines, index):
             break
