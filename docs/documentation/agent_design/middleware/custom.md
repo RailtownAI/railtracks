@@ -37,6 +37,23 @@ The same middleware attaches to a `function_node` exactly the same way, via `mid
 --8<-- "docs/scripts/middleware.py:model_middleware_demo"
 ```
 
+### Options for one request
+
+A `wrap_llm` middleware can change the model's options for a single request by passing `options=` to the inner call. This one requires a tool on the first step after a user message, then leaves the choice to the model:
+
+```python
+--8<-- "docs/scripts/middleware.py:request_options"
+```
+
+Any option you could pass when creating the model works, such as `reasoning_effort`, and gets the same support checks. The value replaces the model's own for that request only, and `None` removes it. If several middleware set the same option, the one closest to the model wins. `llm_call.options` holds what earlier middleware set.
+
+To limit which tools can be used without losing the prompt cache, leave `tools` alone and change only `tool_choice`, for example to OpenAI's `allowed_tools` form.
+
+Options are saved in the run's record, on the `llm.invocation` event. For that reason, `api_key`, `api_base`, `base_url`, `client`, `headers` and `extra_headers` can't be set this way, and neither can what Railtracks sets itself: `messages`, `model`, `tools`, `response_format` and `stream`.
+
+!!! note "Custom models"
+    A model that subclasses `ModelBase` directly needs a `with_options` method for this. Without one, a request with options raises `NotImplementedError`.
+
 ## Middleware state
 
 A middleware object is shared, never copied. Every node you attach it to (in either slot), every node `rt.couple` builds from those, and every run of every Flow, including runs happening at the same time, call the same instance. Where the middleware keeps its state decides how far that state reaches:

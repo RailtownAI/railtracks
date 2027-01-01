@@ -134,7 +134,8 @@ class OllamaLLM(LiteLLMWrapper):
         model_name = f"{CHAT_PREFIX}{bare_model_name}"
         self._bare_model_name = bare_model_name
         self._capability_model_name = f"ollama/{bare_model_name}"
-        self._supports_tools: bool | None = None
+        # A dict so copies made by `with_options` share the answer.
+        self._tool_support: dict[str, bool] = {}
 
         match domain:
             case "default":
@@ -197,7 +198,7 @@ class OllamaLLM(LiteLLMWrapper):
 
     def _model_supports_tools(self) -> bool:
         """Ask the configured server whether the model supports tools, once per instance."""
-        if self._supports_tools is None:
+        if self._bare_model_name not in self._tool_support:
             response = requests.post(
                 f"{self.domain}/api/show",
                 json={"model": self._bare_model_name},
@@ -206,17 +207,16 @@ class OllamaLLM(LiteLLMWrapper):
             response.raise_for_status()
             show = response.json()
             if "capabilities" in show:
-                self._supports_tools = "tools" in show["capabilities"]
+                supported = "tools" in show["capabilities"]
             elif "template" in show:
                 # Older servers don't report capabilities; Ollama derives tool support
                 # from the template using `.Tools`.
-                self._supports_tools = ".Tools" in show["template"]
+                supported = ".Tools" in show["template"]
             else:
                 # litellm's catalog is keyed on `ollama/`, not `ollama_chat/`.
-                self._supports_tools = supports_function_calling(
-                    model=self._capability_model_name
-                )
-        return self._supports_tools
+                supported = supports_function_calling(model=self._capability_model_name)
+            self._tool_support[self._bare_model_name] = supported
+        return self._tool_support[self._bare_model_name]
 
     def _chat_with_tools(self, messages, tools):
         if not self._model_supports_tools():

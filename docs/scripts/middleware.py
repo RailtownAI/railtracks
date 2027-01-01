@@ -69,6 +69,17 @@ async def periodic_failure(llm_call, message_history, schema, tools):
 # --8<-- [end: model_middleware_demo]
 
 
+# --8<-- [start: request_options]
+@rt.wrap_llm
+async def tool_on_first_step(llm_call, message_history, schema, tools):
+    if not tools or message_history[-1].role != "user":
+        return await llm_call(message_history, schema, tools)
+    return await llm_call(
+        message_history, schema, tools, options={"tool_choice": "required"}
+    )
+# --8<-- [end: request_options]
+
+
 # --8<-- [start: attach_creation]
 CreationTimeAgent = rt.agent_node(
     name="Agent",

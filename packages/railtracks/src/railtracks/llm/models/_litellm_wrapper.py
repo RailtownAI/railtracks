@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import io
 import json
 import logging
@@ -661,6 +662,31 @@ class LiteLLMWrapper(ModelBase, ABC):
         self.verbosity = verbosity
         self._extra_completion_kwargs = kwargs
         self._validate_common_hyperparameter_support()
+
+    def with_options(self, options: Mapping[str, Any]) -> LiteLLMWrapper:
+        """
+        Returns a copy of this model with some of its completion options replaced.
+
+        Args:
+            options: Any option the constructor forwards to litellm. None removes an option
+                this model was created with.
+
+        Raises:
+            UnsupportedHyperparameterError: As for the constructor.
+            MutuallyExclusiveHyperparametersError: As for the constructor.
+        """
+        model = copy.copy(self)
+        extra = dict(self._extra_completion_kwargs)
+        for name, value in options.items():
+            if name in self._COMMON_HYPERPARAMETERS:
+                setattr(model, name, value)
+            elif value is None:
+                extra.pop(name, None)
+            else:
+                extra[name] = value
+        model._extra_completion_kwargs = extra
+        model._validate_common_hyperparameter_support()
+        return model
 
     def _validate_common_hyperparameter_support(self) -> None:
         provider = (

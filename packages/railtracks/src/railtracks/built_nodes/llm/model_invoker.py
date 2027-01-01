@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from copy import deepcopy
+from types import MappingProxyType
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 from pydantic import BaseModel
 
-from railtracks.built_nodes._types import ModelSource
+from railtracks.built_nodes._types import LLMCall, ModelSource
 from railtracks.built_nodes.llm.middleware.wrap_llm import wrap_llm
 from railtracks.context.central import claim_llm_registration, get_stream_queue
 from railtracks.events.llm import (
@@ -23,10 +25,18 @@ from railtracks.llm.model import ModelBase
 from railtracks.llm.response import MediaChunk, Response, StreamItem
 from railtracks.llm.tools.tool import Tool
 from railtracks.middleware.chain import MiddlewareChain
+from railtracks.middleware.core import Middleware
 from railtracks.scope_manager import ScopeManager, null_scope_manager
 from railtracks.utils.logging import get_rt_logger
 
 logger = get_rt_logger(__name__)
+
+# Options a middleware cannot set for one request. Railtracks sets the first line itself. The
+# second is how to reach the provider; it can hold secrets, and options are recorded.
+_FIXED_OPTIONS = frozenset(
+    {"messages", "model", "response_format", "stream", "tools"}
+    | {"api_base", "api_key", "base_url", "client", "extra_headers", "headers"}
+)
 
 
 def _stream_queue_if_enabled(
@@ -97,10 +107,7 @@ async def _drain_to_queue(
 
 @wrap_llm
 async def _llm_observe(
-    call: Callable[
-        [MessageHistory, type[BaseModel] | None, list[Tool] | None],
-        Awaitable[Response],
-    ],
+    call: LLMCall,
     message_history: MessageHistory,
     schema: type[BaseModel] | None,
     tools: list[Tool] | None,
@@ -108,6 +115,7 @@ async def _llm_observe(
     prev_message_history = deepcopy(message_history)
     invocation_event = LLMInvocationEvent(
         message_input=prev_message_history,
+        options=dict(call.options) or None,
     )
     await emit(invocation_event)
     try:
@@ -132,6 +140,51 @@ async def _llm_observe(
     return response
 
 
+class _NextCall:
+    """The ``call`` given to a model middleware. Adds the options set so far to the next step."""
+
+    def __init__(
+        self, inner: Callable[..., Awaitable[Response]], options: Mapping[str, Any]
+    ):
+        self._inner = inner
+        self.options: Mapping[str, Any] = MappingProxyType(dict(options))
+
+    async def __call__(
+        self, *args: Any, options: Mapping[str, Any] | None = None, **kwargs: Any
+    ) -> Response:
+        options = options or {}
+        # Checked here, before any event could record a rejected value.
+        fixed = sorted(_FIXED_OPTIONS & options.keys())
+        if fixed:
+            raise ValueError(
+                f"These options cannot be set for a single request: {', '.join(fixed)}."
+            )
+        merged = {**self.options, **options}
+        if merged:
+            kwargs["options"] = merged
+        return await self._inner(*args, **kwargs)
+
+
+class _CarryOptions(Middleware[..., Response]):
+    """Runs a model middleware that takes no ``options`` while passing them on to the next one."""
+
+    def __init__(self, middleware: ModelMiddleware):
+        super().__init__(middleware._fn, name=middleware.name)
+        self.type_id = middleware.type_id
+        self._wrapped = middleware
+
+    def wrap(
+        self, inner: Callable[..., Awaitable[Response]]
+    ) -> Callable[..., Awaitable[Response]]:
+        async def wrapped(
+            *args: Any, options: Mapping[str, Any] | None = None, **kwargs: Any
+        ) -> Response:
+            call = _NextCall(inner, options or {})
+            return await self._wrapped.wrap(call)(*args, **kwargs)
+
+        return wrapped
+
+
 class ModelInvoker:
     """
     Coordinates a single LLM model call through a :class:`MiddlewareChain`.
@@ -143,6 +196,9 @@ class ModelInvoker:
     coming out), so a ``@pre_llm``/``@wrap_llm`` layer earlier in the list
     sees/transforms the request before one placed later, and sees the final
     ``Response`` after it on the way back out.
+
+    A layer can also pass ``options=`` to its ``call`` to change the model's options for
+    that request. They reach the model through every later layer.
 
     Accepts a bare list of :class:`Middleware`. The caller's list is copied, so it is
     never mutated, but the middleware instances in it are shared: a ``MaxCalls``
@@ -186,15 +242,15 @@ class ModelInvoker:
         schema: type[BaseModel] | None = None,
         tools: list[Tool] | None = None,
     ) -> Response:
-        model = self._get_model()
+        base_model = self._get_model()
 
         # invoke runs once per round trip, so announce once per session, not every call
-        if claim_llm_registration(model.id):
+        if claim_llm_registration(base_model.id):
             await emit(
                 LLMCreationEvent(
-                    llm_id=model.id,
-                    model_name=model.model_name(),
-                    model_provider=model.model_provider(),
+                    llm_id=base_model.id,
+                    model_name=base_model.model_name(),
+                    model_provider=base_model.model_provider(),
                 )
             )
 
@@ -202,7 +258,11 @@ class ModelInvoker:
             messages: MessageHistory,
             schema: type[BaseModel] | None,
             tools: list[Tool] | None,
+            *,
+            options: Mapping[str, Any] | None = None,
         ) -> Response:
+            model = base_model.with_options(options) if options else base_model
+
             # Streaming path: consume the model stream here, forwarding each chunk directly to
             # the rt.astream handle's per-call queue, and back
             # through the middleware chain.
@@ -230,5 +290,9 @@ class ModelInvoker:
             else:
                 return await asyncio.to_thread(model.chat, messages)
 
-        with self.get_scope_manager().enter_llm_call(model.id):
-            return await self._middleware.run(_core_llm_call, messages, schema, tools)
+        chain = MiddlewareChain(
+            [_CarryOptions(m) for m in self._middleware.middleware],
+            get_scope_manager=self.get_scope_manager,
+        )
+        with self.get_scope_manager().enter_llm_call(base_model.id):
+            return await chain.run(_core_llm_call, messages, schema, tools)

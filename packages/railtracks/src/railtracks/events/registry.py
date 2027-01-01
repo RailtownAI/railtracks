@@ -96,6 +96,7 @@ NAMESPACE_COLUMNS: dict[str, dict[str, ColumnSpec]] = {
         "model_name": STRING,
         "reported_model_name": STRING,
         "message_input": JSON,
+        "options": JSON,
         "output": JSON,
         "input_tokens": INTEGER,
         "output_tokens": INTEGER,

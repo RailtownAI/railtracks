@@ -1,4 +1,6 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from railtracks.context.scope_link import ScopeLink
 from railtracks.context.session_context import ScopeEntry
@@ -41,6 +43,10 @@ class LLMCreationEvent(CreationEventBase):
 
 @dataclass(kw_only=True)
 class LLMInvocationEvent(LLMMessageBase):
+    """A model call about to be made, with any options middleware set for it."""
+
+    options: Mapping[str, Any] | None = None
+
     def event_type(self) -> str:
         return "llm.invocation"
 

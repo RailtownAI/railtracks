@@ -14,13 +14,13 @@ from railtracks.llm.middleware import ModelMiddleware, ModelOnlyMiddleware
 from railtracks.llm.response import Response
 from railtracks.llm.tools.tool import Tool
 
-from ..._types import LLM_CALL
+from ..._types import LLMCall
 
 
 @overload
 def wrap_llm(
     fn: Callable[
-        [LLM_CALL, MessageHistory, type[BaseModel] | None, list[Tool] | None],
+        [LLMCall, MessageHistory, type[BaseModel] | None, list[Tool] | None],
         Awaitable[Response],
     ],
     /,
@@ -35,7 +35,7 @@ def wrap_llm(
 ) -> Callable[
     [
         Callable[
-            [LLM_CALL, MessageHistory, type[BaseModel] | None, list[Tool] | None],
+            [LLMCall, MessageHistory, type[BaseModel] | None, list[Tool] | None],
             Awaitable[Response],
         ]
     ],
@@ -45,7 +45,7 @@ def wrap_llm(
 
 def wrap_llm(
     fn: Callable[
-        [LLM_CALL, MessageHistory, type[BaseModel] | None, list[Tool] | None],
+        [LLMCall, MessageHistory, type[BaseModel] | None, list[Tool] | None],
         Awaitable[Response],
     ]
     | None = None,
@@ -57,7 +57,7 @@ def wrap_llm(
     | Callable[
         [
             Callable[
-                [LLM_CALL, MessageHistory, type[BaseModel] | None, list[Tool] | None],
+                [LLMCall, MessageHistory, type[BaseModel] | None, list[Tool] | None],
                 Awaitable[Response],
             ]
         ],
@@ -76,12 +76,19 @@ def wrap_llm(
         # do something with the response
         return response
     ```
+
+    To change the model's options for this request only, pass them to ``llm_call``:
+    ```python
+    await llm_call(message_history, schema, tools, options={"tool_choice": "required"})
+    ```
+    They replace the options the model was created with (``None`` removes one) and those set by
+    earlier middleware, which ``llm_call.options`` holds.
     """
 
     def decorator(fn):
         @functools.wraps(fn)
         async def wrapped(
-            llm_call: LLM_CALL,
+            llm_call: LLMCall,
             message_history: MessageHistory,
             schema: type[BaseModel] | None,
             tools: list[Tool] | None,
