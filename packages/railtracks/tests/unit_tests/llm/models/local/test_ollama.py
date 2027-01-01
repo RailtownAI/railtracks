@@ -323,6 +323,9 @@ def test_tool_support_read_from_configured_server_once(mock_response):
                 choices=[{"message": {"content": "ok"}}]
             )
             for _ in range(2):
+                ollama.with_options({"seed": 1}).chat_with_tools(
+                    MessageHistory([UserMessage(content="hi")]), []
+                )
                 ollama.chat_with_tools(MessageHistory([UserMessage(content="hi")]), [])
     mock_post.assert_called_once_with(
         "http://gpu-box:11434/api/show", json={"model": "test-model"}, timeout=10

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncGenerator, List, Type
+from collections.abc import Mapping
+from typing import Any, AsyncGenerator, List, Type
 
 from pydantic import BaseModel
 
@@ -85,6 +86,17 @@ class EchoLLM(ModelBase):
             ModelProvider: `ModelProvider.UNKNOWN`.
         """
         return ModelProvider.UNKNOWN
+
+    def with_options(self, options: Mapping[str, Any]) -> EchoLLM:
+        """Accept any options and ignore them, since nothing is sent to a provider.
+
+        Args:
+            options: The options to ignore.
+
+        Returns:
+            EchoLLM: This model.
+        """
+        return self
 
     def _message_info(self) -> MessageInfo:
         return MessageInfo(

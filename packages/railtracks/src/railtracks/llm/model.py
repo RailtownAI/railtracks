@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from typing import (
+    Any,
     AsyncGenerator,
     List,
     Type,
@@ -56,6 +58,23 @@ class ModelBase(ABC):
         E.g. if you are calling openai LLM through Azure AI foundry
         """
         pass
+
+    def with_options(self, options: Mapping[str, Any]) -> ModelBase:
+        """
+        Returns a copy of this model with some of its options replaced.
+
+        Model middleware uses this to change the options of a single request. The copy keeps
+        this model's `id`, and this model is left unchanged.
+
+        Args:
+            options: The options to replace, such as `tool_choice` or `reasoning_effort`.
+
+        Raises:
+            NotImplementedError: If this model has no options that can be replaced.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support per-request options."
+        )
 
     def chat(self, messages: MessageHistory) -> Response:
         """Chat with the model using the provided messages."""
